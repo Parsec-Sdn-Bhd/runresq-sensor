@@ -1,9 +1,9 @@
 {
-    "name": "parsec/runresq-sensor",
+    "name": "runresq/sensor",
     "description": "RunRESQ sensor: captures exceptions in a client Laravel app, scrubs personal data on the client, hands the event to a sink.",
     "type": "library",
     "license": "MIT",
-    "homepage": "https://github.com/Parsec-Sdn-Bhd/runresq-sensor",
+    "homepage": "https://www.runresq.com",
     "keywords": [
         "laravel",
         "runresq",
@@ -13,10 +13,12 @@
     ],
     "authors": [
         {
-            "name": "Parsec Sdn Bhd"
+            "name": "RunRESQ",
+            "email": "support@runresq.com"
         }
     ],
     "support": {
+        "email": "support@runresq.com",
         "issues": "https://github.com/Parsec-Sdn-Bhd/runresq-sensor/issues"
     },
     "require": {

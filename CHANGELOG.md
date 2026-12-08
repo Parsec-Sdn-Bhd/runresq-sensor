@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- The package is now `runresq/sensor` on Packagist (was `parsec/runresq-sensor`, now abandoned in its favour). No code change: same namespace, commands, config and env keys.
+- Switching: `composer remove parsec/runresq-sensor && composer require runresq/sensor:^0.4.1`. Nothing else changes.
+
 ## 0.4.0
 
 - Renamed from `parsec/agentdesk-sensor` to `parsec/runresq-sensor` (the product is now RunRESQ). No behaviour change.

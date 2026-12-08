@@ -1,4 +1,4 @@
-# parsec/runresq-sensor
+# runresq/sensor
 
 Read-only mirror of the RunRESQ sensor; issues welcome.
 
@@ -8,7 +8,7 @@ buffers the event locally and sends it to the hub's ingest contract (`POST /inge
 ## Install
 
 ```bash
-composer require parsec/runresq-sensor
+composer require runresq/sensor
 ```
 
 Supported: PHP 8.2 or later and Laravel 11, 12 or 13 (the package is auto-discovered: no provider to register). Then set these in the application's `.env` (the endpoint and the key come from your RunRESQ operator; the key is shown once when it is issued):
@@ -109,4 +109,4 @@ Check it as each user: `php artisan runresq-sensor:doctor` (alias `runresq-senso
 
 ## Installing from a private repository
 
-Until the package is published on Packagist, install it from a private source: in the application's `composer.json` add a `path` repository (a checkout of this monorepo's `packages/sensor`, `options.symlink` false) or a `vcs` repository on the monorepo with a `packages/sensor` subdirectory strategy such as a split repository, then `composer require parsec/runresq-sensor:@dev`. It needs PHP 8.2+ and Laravel 11, 12 or 13 (`illuminate/*` `^11.0|^12.0|^13.0`; Laravel 10 is not supported). The service provider is discovered automatically; there is no `version` field, so Composer takes the version from the branch or tag.
+To run an unreleased build, install it from a private source: in the application's `composer.json` add a `path` repository (a checkout of this monorepo's `packages/sensor`, `options.symlink` false) or a `vcs` repository on the monorepo with a `packages/sensor` subdirectory strategy such as a split repository, then `composer require runresq/sensor:@dev`. It needs PHP 8.2+ and Laravel 11, 12 or 13 (`illuminate/*` `^11.0|^12.0|^13.0`; Laravel 10 is not supported). The service provider is discovered automatically; there is no `version` field, so Composer takes the version from the branch or tag.
