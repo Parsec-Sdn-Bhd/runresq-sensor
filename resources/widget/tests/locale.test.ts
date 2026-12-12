@@ -201,8 +201,8 @@ describe('the language switch', () => {
         await w.submit();
 
         expect(visibleStrings(w.root)).toEqual([
-            t('widget.w_report.region.panel', 'ms'), 'EN', 'BM', t('widget.w_report.state.default', 'ms'), t('widget.w_report.state.validation', 'ms'),
-            t('help.widget.no_account', 'ms'), t('widget.w_report.action.add_screenshot', 'ms'), t('help.attachments.widget', 'ms'), t('widget.w_report.action.submit', 'ms'),
+            t('widget.w_report.region.panel', 'ms'), 'EN', 'BM', t('widget.w_report.field.description.label', 'ms'), t('widget.w_report.state.default', 'ms'), t('widget.w_report.state.validation', 'ms'),
+            t('widget.w_report.field.email.label_optional', 'ms'), t('help.widget.no_account', 'ms'), t('widget.w_report.action.add_screenshot', 'ms'), t('help.attachments.widget', 'ms'), t('widget.w_report.action.submit', 'ms'),
         ]);
         expect(t('widget.w_report.state.validation', 'ms')).toBe(COPY['widget.w_report.state.validation'].ms);
         expect(w.area().getAttribute('aria-invalid')).toBe('true');

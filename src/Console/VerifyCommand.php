@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use RunResq\Sensor\Contracts\HandshakeTransport;
 use RunResq\Sensor\Contracts\Transport;
 use RunResq\Sensor\Sensor;
+use RunResq\Sensor\Transport\AppAddress;
 use RunResq\Sensor\Transport\Result;
 use Throwable;
 
@@ -34,7 +35,7 @@ final class VerifyCommand extends Command
                 return $this->failed('The configured transport cannot do a handshake.');
             }
 
-            $handshake = $transport->handshake(Sensor::VERSION);
+            $handshake = $transport->handshake(Sensor::VERSION, AppAddress::from(config('app.url')));
             if ($reason = $this->reason($handshake, 'handshake')) {
                 return $this->failed($reason);
             }

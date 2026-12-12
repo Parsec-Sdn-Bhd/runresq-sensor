@@ -136,9 +136,13 @@ final class ReportBuffer
         $this->write($id, $json);
     }
 
+    /** Seconds a temp file may sit in tmp/ (a write takes milliseconds); an older one is what a killed request left behind. */
+    public const TMP_MAX_AGE_SECONDS = 3600;
+
     /** @return int how many entries were older than the maximum age and were removed (exactly the maximum is still held) */
     public function expire(): int
     {
+        $this->sweepTmp();
         $removed = 0;
         $now = (int) round(($this->clock)() * 1_000_000);
         foreach ($this->names() as $name) {
@@ -148,6 +152,18 @@ final class ReportBuffer
         }
 
         return $removed;
+    }
+
+    /** Removes the temp files of writes that never reached their rename (the process died between the two); they hold reporter text and are not counted against the cap. */
+    private function sweepTmp(): void
+    {
+        $now = (int) ($this->clock)();
+        foreach (@glob("{$this->dir}/tmp/*.tmp") ?: [] as $file) {
+            $mtime = @filemtime($file);
+            if ($mtime !== false && $now - $mtime > self::TMP_MAX_AGE_SECONDS) {
+                @unlink($file);
+            }
+        }
     }
 
     public function count(): int

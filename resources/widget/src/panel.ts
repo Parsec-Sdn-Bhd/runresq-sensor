@@ -32,7 +32,7 @@ export interface WidgetHandle {
     destroy(): void;
 }
 
-type Phase = 'idle' | 'validation' | 'submitting' | 'file_refused' | 'rate_limited' | 'server_error' | 'degraded' | 'buffered' | 'submitted';
+type Phase = 'idle' | 'validation' | 'email_invalid' | 'submitting' | 'file_refused' | 'rate_limited' | 'server_error' | 'degraded' | 'buffered' | 'submitted';
 
 interface State {
     locale: Locale;
@@ -105,7 +105,7 @@ export function mount(options: WidgetOptions): WidgetHandle {
     const state: State = { locale: stored ?? hostLocale ?? 'en', chosen: stored !== null, description: '', email: '', phase: 'idle', reference: null, file: null, fileProblem: null };
     /** The key of the last attempt that did not end in a stored report, and the report the reporter WROTE (description and contact email): a retry of that report reuses the key, an edited one does not. The language and the route are not the report. */
     let attempt: { key: string | null; signature: string } | null = null;
-    let focus: 'description' | 'reference' | 'message' | 'toggle' | 'file' | 'remove' | null = null;
+    let focus: 'description' | 'email' | 'reference' | 'message' | 'toggle' | 'file' | 'remove' | null = null;
     let disabled = false;
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -189,13 +189,16 @@ export function mount(options: WidgetOptions): WidgetHandle {
 
     function form(): HTMLElement {
         const guide = h('div', { class: 'guide', id: 'guide' }, t('widget.w_report.state.default'));
-        const area = h('textarea', { 'aria-labelledby': 'guide', maxlength: 5000, 'aria-invalid': state.phase === 'validation' ? 'true' : undefined, 'aria-describedby': state.phase === 'validation' ? 'problem' : undefined });
+        const descriptionLabel = h('label', { class: 'flabel', for: 'description' }, t('widget.w_report.field.description.label'));
+        const area = h('textarea', { id: 'description', 'aria-describedby': state.phase === 'validation' ? 'guide problem' : 'guide', maxlength: 5000, 'aria-invalid': state.phase === 'validation' ? 'true' : undefined });
         area.value = state.description;
         area.addEventListener('input', () => {
             state.description = area.value;
         });
         const hint = h('div', { class: 'hint', id: 'email-hint' }, t('help.widget.no_account'));
-        const email = h('input', { type: 'email', maxlength: 255, autocomplete: 'email', 'aria-labelledby': 'email-hint' });
+        const emailLabel = h('label', { class: 'flabel', for: 'email' }, t('widget.w_report.field.email.label_optional'));
+        const emailInvalid = state.phase === 'email_invalid';
+        const email = h('input', { id: 'email', type: 'email', maxlength: 255, autocomplete: 'email', 'aria-describedby': emailInvalid ? 'email-hint email-problem' : 'email-hint', 'aria-invalid': emailInvalid ? 'true' : undefined });
         email.value = state.email;
         email.addEventListener('input', () => {
             state.email = email.value;
@@ -203,11 +206,15 @@ export function mount(options: WidgetOptions): WidgetHandle {
         const busy = state.phase === 'submitting';
         const sendButton = h('button', { class: 'send', type: 'submit', disabled: busy }, t('widget.w_report.action.submit'));
         const problem = problemKey();
-        const children: Child[] = [guide, area];
+        const children: Child[] = [descriptionLabel, guide, area];
         if (state.phase === 'validation') {
             children.push(h('div', { class: 'err', id: 'problem', role: 'alert' }, t('widget.w_report.state.validation')));
         }
-        children.push(email, hint, fileControl());
+        children.push(emailLabel, email);
+        if (emailInvalid) {
+            children.push(h('div', { class: 'err', id: 'email-problem', role: 'alert' }, t('error.422.widget.contact_email')));
+        }
+        children.push(hint, fileControl());
         if (busy) {
             children.push(h('div', { class: 'busy', role: 'status', 'aria-live': 'polite' }, t('widget.w_report.state.submitting')));
         } else if (problem !== null) {
@@ -257,6 +264,8 @@ export function mount(options: WidgetOptions): WidgetHandle {
         root.replaceChildren(h('style', {}, STYLE), panel);
         if (focus === 'description') {
             root.querySelector('textarea')?.focus();
+        } else if (focus === 'email') {
+            root.getElementById('email')?.focus();
         } else if (focus === 'reference') {
             root.getElementById('reference')?.focus();
         } else if (focus === 'message') {
@@ -321,6 +330,10 @@ export function mount(options: WidgetOptions): WidgetHandle {
                 case 'validation':
                     state.phase = 'validation';
                     focus = 'description';
+                    break;
+                case 'email_invalid':
+                    state.phase = 'email_invalid';
+                    focus = 'email';
                     break;
                 case 'file_refused':
                     state.phase = 'file_refused';

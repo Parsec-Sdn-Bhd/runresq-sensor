@@ -106,12 +106,37 @@ final class RequestRecorder
 
             return false;
         }
-        if (@file_put_contents($file, "#{$start}\n".$line) === false) {
+        if (! $this->beginWindow($file, $start, $line)) {
             StoreAlarm::writeFailed($this->dir); // the one fixed line an hour, never a request's problem
 
             return false;
         }
 
         return true;
+    }
+
+    /**
+     * W7-5 PK-10: requests that all find the slot stale used to truncate it one after another, each wiping the lines of the one before. The rollover (and only the rollover) takes an
+     * exclusive lock and looks again: if another request has already begun this window the line is appended to it; otherwise the new window is written whole to a side file and renamed over
+     * the slot, so an appender never sees a truncated file with its header not yet written.
+     */
+    private function beginWindow(string $file, int $start, string $line): bool
+    {
+        $lock = @fopen($this->dir.'/.rollover.lock', 'c');
+        if ($lock === false || ! flock($lock, LOCK_EX)) {
+            return false;
+        }
+        try {
+            clearstatcache(true, $file);
+            $stat = @stat($file);
+            if ($stat !== false && $stat['mtime'] >= $start) {
+                return @file_put_contents($file, $line, FILE_APPEND) !== false;
+            }
+            $tmp = $file.'.new';
+
+            return @file_put_contents($tmp, "#{$start}\n".$line) !== false && @rename($tmp, $file);
+        } finally {
+            fclose($lock);
+        }
     }
 }

@@ -34,8 +34,8 @@ function allowed(locale: Locale): Set<string> {
 
 const header = (locale: Locale): string[] => [t('widget.w_report.region.panel', locale), 'EN', 'BM'];
 const form = (locale: Locale, ...between: string[]): string[] => [
-    ...header(locale), t('widget.w_report.state.default', locale), ...between.filter((s) => s.startsWith('#')).map((s) => s.slice(1)),
-    t('help.widget.no_account', locale), t('widget.w_report.action.add_screenshot', locale), t('help.attachments.widget', locale), ...between.filter((s) => !s.startsWith('#')), t('widget.w_report.action.submit', locale),
+    ...header(locale), t('widget.w_report.field.description.label', locale), t('widget.w_report.state.default', locale), ...between.filter((s) => s.startsWith('#')).map((s) => s.slice(1)),
+    t('widget.w_report.field.email.label_optional', locale), t('help.widget.no_account', locale), t('widget.w_report.action.add_screenshot', locale), t('help.attachments.widget', locale), ...between.filter((s) => !s.startsWith('#')), t('widget.w_report.action.submit', locale),
 ];
 
 type Phase = { name: string; drive: (w: Mounted) => Promise<void>; expected: (locale: Locale) => string[]; fetchAnswer: () => Promise<Response> | Response | Error };
@@ -90,17 +90,21 @@ describe('allowedText: every string in every state is a CONTENT_COPY value, in b
         }
     });
 
-    it('names the two fields from existing keys (aria-labelledby), and the toggle by its codes', () => {
+    it('names the two fields with visible labels (label for), describes them by the guide and the hint, and the toggle by its codes', () => {
         const w = mountWidget({ locale: 'ms' });
 
         expect(w.root.getElementById('guide')?.textContent).toBe(t('widget.w_report.state.default', 'ms'));
-        expect(w.area().getAttribute('aria-labelledby')).toBe('guide');
+        expect(w.area().getAttribute('aria-describedby')).toBe('guide');
+        expect(w.root.querySelector('label[for="description"]')?.textContent).toBe('Apa yang tidak kena?');
+        expect(w.area().id).toBe('description');
         expect(w.root.getElementById('email-hint')?.textContent).toBe(t('help.widget.no_account', 'ms'));
-        expect(w.email().getAttribute('aria-labelledby')).toBe('email-hint');
+        expect(w.email().getAttribute('aria-describedby')).toBe('email-hint');
+        expect(w.root.querySelector('label[for="email"]')?.textContent).toBe('E-mel anda (pilihan)');
+        expect(w.email().id).toBe('email');
         expect([...w.root.querySelectorAll('.lang button')].map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([['EN', 'false'], ['BM', 'true']]);
     });
 
-    it('reports a BM gap (the three help rows) once per key to the console, and renders English', async () => {
+    it('reports a BM gap (the help row with no BM) once per key to the console, and renders English', async () => {
         vi.resetModules();
         const { mount } = await import('../src/panel');
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -109,9 +113,9 @@ describe('allowedText: every string in every state is a CONTENT_COPY value, in b
 
         const first = mount({ endpoint: '/x' });
 
-        expect(first.element.shadowRoot?.getElementById('email-hint')?.textContent).toBe(COPY['help.widget.no_account'].en);
-        expect(gaps()).toEqual([{ locale: 'ms', string_key: 'help.widget.no_account' }, { locale: 'ms', string_key: 'help.attachments.widget' }]);
+        expect(first.element.shadowRoot?.getElementById('email-hint')?.textContent).toBe(COPY['help.widget.no_account'].ms);
+        expect(gaps()).toEqual([{ locale: 'ms', string_key: 'help.attachments.widget' }]);
         mount({ endpoint: '/x' });
-        expect(gaps()).toHaveLength(2);
+        expect(gaps()).toHaveLength(1);
     });
 });

@@ -49,6 +49,20 @@ class Scrubber
 
     /** Applied in order; each is a pair of pattern and replacement. */
     private const PATTERNS = [
+        // The bindings of a Laravel QueryException message: Laravel interpolates them UNQUOTED, so a value cannot be told from SQL and the tail goes, from the first keyword that takes values to the clause's closing
+        // bracket. The SQL's shape before it stays. Linear: one lazy run per `SQL:`, and the tail always ends at the line's end.
+        '/\bSQL:[^\n]*?\s(?:values|set|where|having|in|like|between)\b\K[^\n]*?(?=\)\s*$|$)/im',
+        // A URL's userinfo (`user:pass@` or a bare token before the `@`).
+        '~(?<=://)[^\s/@]++(?=@)~',
+        // A PostgreSQL constraint detail names the offending value: `Key (email)=(a@b.c) already exists.`
+        '/\bKey \([^)\n]{0,200}\)=\(\K(?:[^\n]{0,400}?(?=\) (?:already exists|is (?:not present|still referenced)))|[^\n]*+)/i',
+        // The value of anything named like a secret, in a query string, a DSN or a sentence: `access_token=…`, `password: "…"`, `client_secret=…`.
+        '/(?:password|passwd|pwd|secret|token|api[_-]?key|signature)\w*\s*[=:]\s*\K(?:"[^"\n]*"|\'[^\'\n]*\'|[^\s&;,)"\']++)/i',
+        // The short query-string names a signed or keyed URL uses.
+        '/(?<=[?&])(?:key|sig|auth|code|ticket)=\K[^\s&;,)"\']++/i',
+        // Password hashes (bcrypt, argon2, pbkdf2, crypt) and JWTs.
+        '/\$(?:2[abxy]|argon2id?|argon2d|pbkdf2(?:-\w+)?|[156])\$[A-Za-z0-9.\/$=,+\-]{8,}/',
+        '/(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,}+\.eyJ[A-Za-z0-9_\-]{4,}+(?:\.[A-Za-z0-9_\-]*+)?/',
         '/\bBearer\s+[A-Za-z0-9._~+\/=-]+/i',
         '/\bBasic\s+[A-Za-z0-9+\/]{8,}={0,2}/i',
         self::EMAIL,

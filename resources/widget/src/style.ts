@@ -1,8 +1,8 @@
 // The panel's styles, inside the Shadow DOM only (nothing is injected into the host document). Colour tokens are held to resources/css/tokens.css by tests/tokens-parity.test.ts (layout from hi-fi 07); the system font stack, not the screen's
 // web fonts: a widget makes no request to a third party from a client's page.
 export const STYLE = `
-:host{all:initial;display:block;--surface:#ffffff;--surface-2:#f5f7fa;--border:#dde3eb;--border-strong:#c9d2de;--text:#191e29;--text-2:#586173;--text-3:#616774;
---accent:#2f6bff;--accent-hover:#2559e0;--accent-text:#2559e0;--secondary:#080a3d;--success-weak:#e6f6ef;--success-badge:#076b4c;--warning-weak:#fbeeda;--warning-badge:#92400e;--danger:#c81e1e;
+:host{all:initial;display:block;--surface:#ffffff;--surface-2:#eef0f3;--border:#e4e7ec;--border-strong:#cdd3dc;--text:#0f1217;--text-2:#5b6271;--text-3:#5b6271;
+--accent:#35609c;--accent-hover:#2b4f82;--accent-text:#2f5791;--secondary:#0f1217;--success-weak:#e8f2ec;--success-badge:#245a3e;--warning-weak:#f7ece2;--warning-badge:#7f4114;--danger:#a3416a;
 font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--text);font-size:14px;line-height:1.5}
 *{box-sizing:border-box;margin:0;padding:0}
 .panel{background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:0 8px 30px rgba(32,36,44,.14),0 2px 6px rgba(32,36,44,.08);overflow:hidden;max-width:360px}
@@ -14,6 +14,7 @@ font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--tex
 .lang button{border:0;background:var(--surface);color:var(--text-3);padding:4px 9px;cursor:pointer;font:inherit}
 .lang button[aria-pressed=true]{background:var(--text);color:#fff}
 .body{padding:16px}
+.flabel{display:block;font-size:13px;font-weight:600;color:var(--text);margin-bottom:4px}
 .guide{font-size:12.5px;font-weight:600;color:var(--text-2);margin-bottom:6px}
 textarea,input{display:block;width:100%;border:1px solid var(--border-strong);border-radius:7px;padding:9px 11px;font:inherit;font-size:13.5px;color:var(--text);background:var(--surface)}
 textarea{min-height:74px;resize:none;margin-bottom:13px}

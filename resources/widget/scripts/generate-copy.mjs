@@ -8,11 +8,17 @@ const KEYED = [
     'widget.w_report.region.panel', 'widget.w_report.region.confirmation', 'widget.w_report.region.degraded_ack', 'widget.w_report.state.default',
     'widget.w_report.state.validation', 'widget.w_report.state.submitting', 'widget.w_report.state.submitted', 'widget.w_report.state.hub_unreachable',
     'widget.w_report.action.submit', 'error.429.widget.rate_limited', 'error.500.generic.client',
+    // W6-3: a contact email the hub refuses (`contact_email` in the 422's errors) has its own authored line (CR-S9-COPY).
+    'error.422.widget.contact_email',
     // the file control, and the refusals of the file the widget can show (the count one is unreachable here, one file only, and its sentence would be false) (the Errors table, 9.4.2's attachment keys).
     'widget.w_report.action.add_screenshot', 'widget.w_report.action.remove_screenshot', 'widget.w_report.state.screenshot_added',
+    // CR-WALK2 F24: the two field labels and the optional marker are rendered now (the email label is its own row, "Your email (optional)").
+    'widget.w_report.field.description.label', 'widget.w_report.field.email.label_optional',
     'error.state.attachment.size', 'error.state.attachment.type', 'error.state.attachment.scrub_failed', 'error.state.attachment.empty',
 ];
 const HELP = ['help.widget.after_submit', 'help.widget.no_account', 'help.attachments.widget'];
+// The help rows that render in BM too (CR-WALK2 F24). The document has a BM for after_submit as well, which the widget has never shown; that stays as it was.
+const HELP_WITH_BM = ['help.widget.no_account'];
 const cells = (line) => line.slice(2, -2).split(/(?<!\\) \| /).map((c) => c.replaceAll('\\|', '|'));
 const rows = new Map();
 for (const line of doc.split('\n')) {
@@ -26,7 +32,15 @@ for (const line of doc.split('\n')) {
     }
     const h = /^\| (help\.(?:widget|attachments)\.[a-z_]+) \| /.exec(line);
     if (h && HELP.includes(h[1])) {
-        rows.set(h[1], { en: cells(line)[3] });
+        rows.set(h[1], { ...rows.get(h[1]), en: cells(line)[3] });
+    }
+    // A help row that also has a string-table row (key, EN, BM, status) gets that BM (CR-WALK2 F24: `help.widget.no_account`). Its EN is the help table's, which the two keep equal.
+    const hb = /^\| `(help\.(?:widget|attachments)\.[a-z_]+)` \| /.exec(line);
+    if (hb && HELP_WITH_BM.includes(hb[1])) {
+        const c = cells(line);
+        if (c.length === 4 && /^(draft|\*\*needs native review\*\*)$/.test(c[3])) {
+            rows.set(hb[1], { en: rows.get(hb[1])?.en ?? c[1], ms: c[2] });
+        }
     }
 }
 const missing = [...KEYED, ...HELP].filter((k) => !rows.has(k));

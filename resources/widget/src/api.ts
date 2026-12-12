@@ -37,6 +37,7 @@ export type Outcome =
     | { kind: 'submitted'; reference: string }
     | { kind: 'buffered' }
     | { kind: 'validation' }
+    | { kind: 'email_invalid' }
     | { kind: 'file_refused'; code: FileRefusal }
     | { kind: 'rate_limited' }
     | { kind: 'server_error' }
@@ -160,7 +161,11 @@ export async function send(endpoint: string, input: ReportInput, idempotencyKey:
         const errors = (json as { errors?: unknown } | null)?.errors;
         const fields = Array.isArray(errors) ? errors.map((e) => (e as { field?: unknown } | null)?.field) : [];
 
-        return fields.includes('description') ? { kind: 'validation' } : { kind: 'server_error' };
+        if (fields.includes('description')) {
+            return { kind: 'validation' };
+        }
+
+        return fields.includes('contact_email') ? { kind: 'email_invalid' } : { kind: 'server_error' };
     }
     if (response.status === 429) {
         return { kind: 'rate_limited' };

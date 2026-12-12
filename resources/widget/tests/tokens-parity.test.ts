@@ -40,7 +40,7 @@ describe('widget style.ts colour tokens vs resources/css/tokens.css', () => {
     it('names a drifted value and an undeclared token (planted)', () => {
         const shared = sharedTokens(TOKENS_CSS);
 
-        expect(drift(shared, widgetTokens(STYLE.replace('--accent:#2f6bff', '--accent:#4f46e5')))).toEqual([`--accent: widget #4f46e5, tokens.css ${shared.get('accent')}`]);
+        expect(drift(shared, widgetTokens(STYLE.replace('--accent:#35609c', '--accent:#4f46e5')))).toEqual([`--accent: widget #4f46e5, tokens.css ${shared.get('accent')}`]);
         expect(drift(shared, widgetTokens(STYLE.replace('--accent-text:', '--accent-txt:')))).toEqual([`--accent-txt: widget ${shared.get('accent-text')}, tokens.css undeclared`]);
     });
 });

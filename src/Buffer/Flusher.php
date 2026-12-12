@@ -31,8 +31,8 @@ final class Flusher
     /** The ingest contract's cap: at most 100 events a request (more is a 422 malformed_payload). */
     public const BATCH = 100;
 
-    /** After the host's response: a few batches, so a worker is not held for long. */
-    public const AFTER_RESPONSE_BUDGET_SECONDS = 10;
+    /** After the host's response: a few seconds, so a worker is not held long when the hub is slow but not down (W7-5 PK-1); the scheduler's command works the backlog. */
+    public const AFTER_RESPONSE_BUDGET_SECONDS = 3;
 
     /** From the scheduler's command: it runs alone, once a minute. */
     public const COMMAND_BUDGET_SECONDS = 50;

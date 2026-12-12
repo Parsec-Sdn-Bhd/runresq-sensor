@@ -37,7 +37,7 @@ describe('the committed bundle (packages/sensor/resources/dist/runresq-widget.js
 
         expect(code).not.toMatch(/https?:\/\//);
         expect(code).not.toMatch(/fonts\.googleapis|fonts\.gstatic|cdn\./);
-        expect(code).not.toMatch(/\/ingest\/|adk_|Authorization|Bearer|api_key/i);
+        expect(code).not.toMatch(/\/ingest\/|rsk_|Authorization|Bearer|api_key/i);
         expect(code).not.toMatch(/\beval\s*\(|new Function|importScripts|XMLHttpRequest|sendBeacon|WebSocket|EventSource/);
         expect(code.match(/fetch\(/g)).toHaveLength(1);
     });

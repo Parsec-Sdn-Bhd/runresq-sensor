@@ -9,11 +9,11 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 /** What the widget makes of each answer. The fixtures are the hub's REAL responses (tests/Feature/Intake/WidgetContractFixturesTest compares them with the route). */
-const EXPECTED: Record<string, 'submitted' | 'validation' | 'rate' | 'server' | 'degraded' | 'buffered'> = {
+const EXPECTED: Record<string, 'submitted' | 'validation' | 'email' | 'rate' | 'server' | 'degraded' | 'buffered'> = {
     created_201: 'submitted',
     replay_200: 'submitted',
     validation_description_422: 'validation',
-    validation_email_422: 'server',
+    validation_email_422: 'email',
     rate_limited_429: 'rate',
     widget_disabled_404: 'degraded',
     too_large_413: 'degraded',
@@ -76,6 +76,9 @@ describe.each(Object.entries(EXPECTED))('%s', (name, outcome) => {
                 break;
             case 'validation':
                 expect(alert).toBe(t('widget.w_report.state.validation', locale));
+                break;
+            case 'email':
+                expect(alert).toBe(t('error.422.widget.contact_email', locale));
                 break;
             case 'rate':
                 expect(alert).toBe(t('error.429.widget.rate_limited', locale));

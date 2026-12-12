@@ -29,10 +29,12 @@ return [
     'buffer_path' => env('RUNRESQ_BUFFER_PATH'),
 
     // The widget relay (the reporter widget posts to the client application, never to the hub). `prefix` is the URL path of the three routes
-    // (POST report, GET config, GET runresq-widget.js); `middleware` is what the host adds to them (a throttle; never `web`: the reporter has no session);
+    // (POST report, GET config, GET runresq-widget.js); `throttle` is the relay's own limit as `requests,minutes` per address (default 60,1; empty switches it off, for a host that
+    // throttles in its own `middleware`); `middleware` is what the host adds to them (never `web`: the reporter has no session);
     // `report_buffer_max` is how many undelivered reports the host's disk may hold (a full buffer refuses the next report; 1-10000).
     'widget' => [
         'prefix' => env('RUNRESQ_WIDGET_PREFIX', 'runresq'),
+        'throttle' => env('RUNRESQ_WIDGET_THROTTLE', '60,1'),
         'middleware' => [],
         'report_buffer_max' => (int) env('RUNRESQ_REPORT_BUFFER_MAX', 1000),
     ],

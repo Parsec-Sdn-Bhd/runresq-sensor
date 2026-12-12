@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.2
+
+- `runresq-sensor:verify` now tells the hub the address this app says it lives at (`APP_URL`), so the console can suggest it as an uptime-check target. Only a public web address is sent, as its origin (`https://host`); a development address (localhost, a private IP, `.test`/`.local`, a name without a dot), a user name in the URL, or anything that is not http(s) is never sent. The hub checks it again and only ever shows it as a suggestion; it is never requested automatically. No config change; the contract version is unchanged.
+- The report widget now shows visible field labels ("What went wrong?" and "Your email (optional)", in Bahasa Melayu "Apa yang tidak kena?" and "E-mel anda (pilihan)"), and its email hint ends "…the report still reaches your support team." (BM "…sampai kepada pasukan sokongan anda."). The bundled `runresq-widget.js` is rebuilt.
+- **Https only (security).** The sensor now sends its API key and events only to an `https://` endpoint. An endpoint that is not https (a local loopback address is the one exception) is treated as "no answer": nothing is sent, and the events stay in the local buffer. Before, an `http://` endpoint received the key in clear text. If your `RUNRESQ_ENDPOINT` starts with `http://`, change it to `https://`.
+- Secrets that appear inside an exception message (a connection string, a key, a token) are scrubbed on the client before anything is buffered or sent; the hub redacts the stored text again.
+- The report widget's relay is throttled by default, 60 requests a minute per address. Set `RUNRESQ_WIDGET_THROTTLE` (`requests,minutes`) to change it, or leave it empty to switch it off when your host already throttles in its own middleware.
+- The report widget shows an invalid optional email as its own error beside the email field, instead of the generic line.
+- The report buffer removes orphaned temporary files older than an hour (a write cut off between its temporary file and the rename used to leave reporter text behind).
+- After the host response is sent, the sensor now spends at most 3 seconds (was 10) delivering the backlog, so a slow hub holds a PHP worker for less time; the scheduled command still works through the backlog.
+- Requests that meet an expired request-counting slot at the same moment no longer wipe each other's lines.
+
 ## 0.4.1
 
 - The package is now `runresq/sensor` on Packagist (was `parsec/runresq-sensor`, now abandoned in its favour). No code change: same namespace, commands, config and env keys.

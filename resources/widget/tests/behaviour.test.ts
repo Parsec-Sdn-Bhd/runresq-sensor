@@ -210,11 +210,45 @@ describe('the reference', () => {
     });
 });
 
+describe('an invalid optional email', () => {
+    it.each(['en', 'ms'] as const)('is its own error beside the email field, not the generic line (%s)', async (locale) => {
+        stubFetch(() => responseOf(fixture('validation_email_422')));
+        const w = mountWidget({ locale });
+        w.type('It breaks', 'ahmad@');
+
+        await w.submit();
+
+        const alerts = [...w.root.querySelectorAll('[role=alert]')].map((a) => a.textContent);
+        expect(alerts).toEqual([t('error.422.widget.contact_email', locale)]);
+        expect(w.email().getAttribute('aria-invalid')).toBe('true');
+        expect(w.email().getAttribute('aria-describedby')).toContain(w.root.querySelector('[role=alert]')?.id ?? 'missing');
+        expect(w.area().getAttribute('aria-invalid')).toBeNull();
+        expect(w.root.activeElement).toBe(w.email());
+        expect(w.area().value).toBe('It breaks');
+        expect(w.email().value).toBe('ahmad@');
+    });
+
+    it('goes away when the reporter corrects the email and sends again', async () => {
+        stubFetch(() => responseOf(fixture('validation_email_422')));
+        const w = mountWidget();
+        w.type('It breaks', 'ahmad@');
+        await w.submit();
+        const { calls } = stubFetch(created);
+        w.type('It breaks', 'ahmad@acme.com');
+
+        await w.submit();
+
+        expect(calls).toHaveLength(1);
+        expect(w.root.querySelector('.ref')?.textContent).toBe('ACME-0042');
+        expect(w.root.querySelector('[role=alert]')).toBeNull();
+    });
+});
+
 describe('every other answer', () => {
     const cases: Array<[string, () => Response | Error, string]> = [
         ['a 429', () => responseOf(fixture('rate_limited_429')), 'error.429.widget.rate_limited'],
         ['a 5xx', () => new Response('{}', { status: 503 }), 'error.500.generic.client'],
-        ['a 422 on something other than the description', () => responseOf(fixture('validation_email_422')), 'error.500.generic.client'],
+        ['a 422 on something that is neither the description nor the email', () => new Response(JSON.stringify({ code: 'malformed_payload', errors: [{ field: 'locale', rule: 'in' }] }), { status: 422, headers: { 'Content-Type': 'application/json' } }), 'error.500.generic.client'],
         ['a 404 (widget disabled)', () => responseOf(fixture('widget_disabled_404')), 'widget.w_report.region.degraded_ack'],
         ['a 413', () => responseOf(fixture('too_large_413')), 'widget.w_report.region.degraded_ack'],
         ['a 426', () => responseOf(fixture('unsupported_426')), 'widget.w_report.region.degraded_ack'],

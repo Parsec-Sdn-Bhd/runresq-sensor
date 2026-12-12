@@ -77,11 +77,11 @@ final class HttpTransport implements AttachmentRelayTransport, FactsTransport, H
      * `POST /ingest/v{n}/handshake`: the same key, headers, timeouts and 426 step-down as events. The body's `contract_version` is the path's major (the hub refuses a body that disagrees with its path),
      * so each major tried is sent with its own.
      */
-    public function handshake(string $sensorVersion): Result
+    public function handshake(string $sensorVersion, ?string $appUrl = null): Result
     {
         $result = null;
         foreach ($this->majors?->order() ?? [$this->contractMajor] as $major) {
-            $result = $this->requestOn($major, 'POST', 'handshake', ['sensor_version' => $sensorVersion, 'contract_version' => $major], []);
+            $result = $this->requestOn($major, 'POST', 'handshake', ['sensor_version' => $sensorVersion, 'contract_version' => $major] + ($appUrl === null ? [] : ['app_url' => $appUrl]), []);
             if ($result->status === 426) {
                 continue;
             }
@@ -109,6 +109,9 @@ final class HttpTransport implements AttachmentRelayTransport, FactsTransport, H
     /** The report with one file as `multipart/form-data`: the JSON in `report`, the bytes in `files`. The Idempotency-Key makes a retry return the first reference and store no second file. */
     public function submitReportWithFile(array $report, string $idempotencyKey, string $filename, string $bytes): Result
     {
+        if (! $this->secureEndpoint()) {
+            return new Result(0);
+        }
         $result = null;
         foreach ($this->majors?->order() ?? [$this->contractMajor] as $major) {
             try {
@@ -135,6 +138,16 @@ final class HttpTransport implements AttachmentRelayTransport, FactsTransport, H
     public function config(): Result
     {
         return $this->request('GET', 'config', null, []);
+    }
+
+    /** W7-5 PK-2: the key and the events go only over https; a loopback host may be http (nothing leaves the machine). Anything else is "no answer": the events stay buffered. */
+    private function secureEndpoint(): bool
+    {
+        $parts = parse_url($this->endpoint);
+        $host = is_array($parts) ? strtolower((string) ($parts['host'] ?? '')) : '';
+        $scheme = is_array($parts) ? strtolower((string) ($parts['scheme'] ?? '')) : '';
+
+        return $host !== '' && ($scheme === 'https' || ($scheme === 'http' && in_array($host, ['localhost', '127.0.0.1', '[::1]'], true)));
     }
 
     /**
@@ -174,6 +187,9 @@ final class HttpTransport implements AttachmentRelayTransport, FactsTransport, H
      */
     private function requestOn(int $major, string $method, string $route, ?array $body, array $headers): Result
     {
+        if (! $this->secureEndpoint()) {
+            return new Result(0);
+        }
         try {
             $pending = Http::withToken($this->apiKey)->withHeaders($headers)->acceptJson()->asJson()
                 ->connectTimeout(self::CONNECT_TIMEOUT_SECONDS)->timeout(self::TIMEOUT_SECONDS)

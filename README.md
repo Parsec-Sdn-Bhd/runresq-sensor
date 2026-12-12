@@ -20,7 +20,7 @@ RUNRESQ_RELEASE=v1.4.2
 RUNRESQ_ENVIRONMENT=production
 ```
 
-then run `php artisan runresq-sensor:verify` once: it sends the handshake and one test event, which the hub's onboarding Verify step waits for (that event is marked as a test: it is stored but never becomes a ticket). It prints only status lines and exits non-zero, with a plain reason, if the hub cannot be reached or refuses the key.
+then run `php artisan runresq-sensor:verify` once: it sends the handshake and one test event, which the hub's onboarding Verify step waits for (that event is marked as a test: it is stored but never becomes a ticket). It prints only status lines and exits non-zero, with a plain reason, if the hub cannot be reached or refuses the key. The handshake also carries your app's public address (`APP_URL`, as `https://host` only; never a local or private one) so the console can suggest it as an uptime check; it is a suggestion the operator confirms, never probed automatically.
 
 Also make sure the application's scheduler runs (`php artisan schedule:run` every minute, see below). The next uncaught exception is captured, scrubbed on your server and sent to RunRESQ. Every other key is optional and listed in the table that follows.
 
@@ -37,6 +37,7 @@ Every setting (the installation's key is issued by the operator, `POST /sensors`
 | `RUNRESQ_BUFFER_PATH` | Where the ring buffer lives (default `storage/runresq-sensor/buffer`) |
 | `RUNRESQ_SENSOR_ENABLED` | `false` installs no hook (default `true`) |
 | `RUNRESQ_WIDGET_PREFIX` | Route prefix of the widget relay (default `runresq`) |
+| `RUNRESQ_WIDGET_THROTTLE` | The relay's limit per address as `requests,minutes` (default 60,1); empty switches it off |
 | `RUNRESQ_REPORT_BUFFER_MAX` | Most widget reports buffered during a hub outage (default 1000) |
 | `RUNRESQ_METRICS_ENABLED`, `RUNRESQ_METRICS_INTERVAL` | Host health sampling: on by default, every 60 seconds |
 | `RUNRESQ_INSTANCE` | Optional name of this node in the hub |
@@ -80,7 +81,7 @@ Contract fallback: events are sent on the configured major and, on a 426, resent
 
 The widget (`resources/dist/runresq-widget.js`) never talks to the hub and never holds the key. It posts to **your** application, and the package relays the report with the
 installation's key. Three routes are registered, under `RUNRESQ_WIDGET_PREFIX` (default `runresq`), with **no** `web` middleware: no session, no CSRF token and no cookie,
-because the reporter is anonymous. Add a throttle with `runresq-sensor.widget.middleware`. With no endpoint and key, or `RUNRESQ_SENSOR_ENABLED=false`, all three answer the same 404.
+because the reporter is anonymous. The relay is throttled by default, 60 requests a minute per address across the three routes (`RUNRESQ_WIDGET_THROTTLE`, `requests,minutes`; empty switches it off; a value that is not `requests,minutes` falls back to 60,1; the bucket is its own, named `runresq-widget`). Behind a proxy every visitor shares the proxy's address unless the host trusts it (`TrustProxies`). More middleware, such as your own auth, goes in `runresq-sensor.widget.middleware`. With no endpoint and key, or `RUNRESQ_SENSOR_ENABLED=false`, all three answer the same 404.
 
 | Route | What it does |
 |---|---|
