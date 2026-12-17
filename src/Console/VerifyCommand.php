@@ -9,6 +9,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use RunResq\Sensor\Contracts\HandshakeTransport;
 use RunResq\Sensor\Contracts\Transport;
+use RunResq\Sensor\Health\StoreHealth;
 use RunResq\Sensor\Sensor;
 use RunResq\Sensor\Transport\AppAddress;
 use RunResq\Sensor\Transport\Result;
@@ -17,14 +18,19 @@ use Throwable;
 /**
  * `runresq-sensor:verify`: run once after setting the env keys. It says hello to the hub (the handshake) and then sends ONE test event, directly and not through the buffer, so the hub's onboarding
  * Verify step can complete (it needs the test event to arrive after the handshake). It prints status lines only: never the key, never the endpoint. Exit code 1, with a plain reason, when a step fails.
+ * It also WARNS (exit code unchanged) when the Laravel scheduler has not run in {@see self::SCHEDULER_STALE_SECONDS} seconds: the test event proves the hub can be reached, not that readings will ever be sent, and without `schedule:run`
+ * every minute the sensor never samples (CR-WALK3 #50). The scheduler's mark is the request-window drain, touched by `runresq-sensor:sample` each minute; it is not looked for when metrics are off.
  */
 final class VerifyCommand extends Command
 {
+    /** The scheduler runs the sampler every minute: two minutes without its mark means it is not running. */
+    public const SCHEDULER_STALE_SECONDS = 120;
+
     protected $signature = 'runresq-sensor:verify';
 
     protected $description = 'Handshake with the RunRESQ hub and send one event marked as a test (stored, never a ticket); run once after setting the env keys';
 
-    public function handle(): int
+    public function handle(StoreHealth $health): int
     {
         try {
             if (! config('runresq-sensor.endpoint') || ! config('runresq-sensor.api_key')) {
@@ -50,10 +56,24 @@ final class VerifyCommand extends Command
                 return $this->failed('The hub rejected the test event.');
             }
             $this->info('Test event accepted. Open the onboarding Verify step in the console.');
+            $this->warnIfSchedulerIsIdle($health);
 
             return self::SUCCESS;
         } catch (Throwable) {
             return $this->failed('The verification could not finish.');
+        }
+    }
+
+    private function warnIfSchedulerIsIdle(StoreHealth $health): void
+    {
+        if (! config('runresq-sensor.metrics.enabled', true)) {
+            return;
+        }
+        $age = $health->inspect()['marker_age'];
+        if ($age === null) {
+            $this->warn('Warning: the Laravel scheduler has not run the sensor yet, so no readings will be sent. Add `* * * * * php artisan schedule:run` to the crontab of the user your web server runs as, then run `php artisan runresq-sensor:doctor`.');
+        } elseif ($age > self::SCHEDULER_STALE_SECONDS) {
+            $this->warn("Warning: the Laravel scheduler last ran the sensor {$age} seconds ago; it should run every minute. Check that `php artisan schedule:run` is in the crontab of the user your web server runs as, then run `php artisan runresq-sensor:doctor`.");
         }
     }
 

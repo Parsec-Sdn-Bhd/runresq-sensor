@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3
+
+- `runresq-sensor:verify` now warns, and still exits 0, when the Laravel scheduler has not run the sensor in the last 2 minutes (or has never run it): the test event only proves the hub can be reached, and without `schedule:run` every minute the sensor sends no readings. It is not checked when metrics are switched off.
+
 ## 0.4.2
 
 - `runresq-sensor:verify` now tells the hub the address this app says it lives at (`APP_URL`), so the console can suggest it as an uptime-check target. Only a public web address is sent, as its origin (`https://host`); a development address (localhost, a private IP, `.test`/`.local`, a name without a dot), a user name in the URL, or anything that is not http(s) is never sent. The hub checks it again and only ever shows it as a suggestion; it is never requested automatically. No config change; the contract version is unchanged.

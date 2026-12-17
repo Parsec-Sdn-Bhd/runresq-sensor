@@ -20,7 +20,7 @@ RUNRESQ_RELEASE=v1.4.2
 RUNRESQ_ENVIRONMENT=production
 ```
 
-then run `php artisan runresq-sensor:verify` once: it sends the handshake and one test event, which the hub's onboarding Verify step waits for (that event is marked as a test: it is stored but never becomes a ticket). It prints only status lines and exits non-zero, with a plain reason, if the hub cannot be reached or refuses the key. The handshake also carries your app's public address (`APP_URL`, as `https://host` only; never a local or private one) so the console can suggest it as an uptime check; it is a suggestion the operator confirms, never probed automatically.
+then run `php artisan runresq-sensor:verify` once: it sends the handshake and one test event, which the hub's onboarding Verify step waits for (that event is marked as a test: it is stored but never becomes a ticket). It prints only status lines and exits non-zero, with a plain reason, if the hub cannot be reached or refuses the key. It also warns (exit code unchanged) when the Laravel scheduler has not run the sensor in the last 2 minutes: add `* * * * * php artisan schedule:run` to the crontab of the user your web server runs as, and run `php artisan runresq-sensor:doctor`. The handshake also carries your app's public address (`APP_URL`, as `https://host` only; never a local or private one) so the console can suggest it as an uptime check; it is a suggestion the operator confirms, never probed automatically.
 
 Also make sure the application's scheduler runs (`php artisan schedule:run` every minute, see below). The next uncaught exception is captured, scrubbed on your server and sent to RunRESQ. Every other key is optional and listed in the table that follows.
 
