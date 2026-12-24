@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.4 (2026-12-24)
+
+A privacy release: 0.4.3 with these fixes and nothing else. No setting and no data format changes, so update with `composer update runresq/sensor`.
+
+- Security: an app behind HTTP Basic auth sent the password with every error event, as the request header `php-auth-pw` (and the name as `php-auth-user`). Any header whose name says it carries a credential now has its value removed on your server, including in events still waiting to be sent. Change a Basic auth password that may have been sent.
+- Removed now as well: fields named `passwd`, `pwd`, `passphrase`, `private_key`, `access_key`, `cvv` or `cvc`, the spellings of a card number, Basic and Digest login fields (`PHP_AUTH_PW`, `HTTP_AUTHORIZATION`, `auth_pass`), and a card number sent as the value of a field named `card`.
+- Privacy: a long value or error message was cut to its size limit first and cleaned after, so an email address, number or password lying across the cut could keep its first half. It is cleaned first now.
+- A new install now fetches your privacy rules before its first events are sent, and events already waiting are cleaned with the rules on their way out.
+
 ## 0.4.3
 
 - `runresq-sensor:verify` now warns, and still exits 0, when the Laravel scheduler has not run the sensor in the last 2 minutes (or has never run it): the test event only proves the hub can be reached, and without `schedule:run` every minute the sensor sends no readings. It is not checked when metrics are switched off.

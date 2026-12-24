@@ -80,7 +80,8 @@ final class Pipeline
         $redacted = 0;
         $message = fn (): string => in_array('message', self::structural(), true) ? (string) $this->scrubber->scrubStructural((string) $raw['message']) : $this->scrubber->scrubText((string) $raw['message']);
         $event['message'] = $this->field($message, $redacted, Scrubber::REDACTED);
-        foreach (['stack_frames', 'route', 'url_path', 'headers', 'input'] as $field) {
+        $event['headers'] = $this->field(fn (): array => $this->scrubber->scrubHeaders($raw['headers']), $redacted, []);
+        foreach (['stack_frames', 'route', 'url_path', 'input'] as $field) {
             $event[$field] = $this->field(fn (): mixed => in_array($field, self::structural(), true) ? $this->scrubber->scrubStructural($raw[$field]) : $this->scrubber->scrub($raw[$field]), $redacted, is_array($raw[$field]) ? [] : Scrubber::REDACTED);
         }
         if ($this->ring?->active() === true) {

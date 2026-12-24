@@ -11,7 +11,9 @@ use Throwable;
  * Client-side PII scrubbing. Over-redaction is recoverable and
  * under-redaction is not, so every rule errs toward redacting.
  *
- * - A key matching `password`, `token`, `secret` or `api_key` has its whole value redacted, whatever the value is; so
+ * - A key matching `password`, `passwd`, `passphrase`, `token`, `secret`, `api_key`, `private_key` or `access_key`, or
+ *   holding the word `pwd`, `cvv`, `cvc` or a card number's name, has its whole value redacted, whatever the value is. A
+ *   nested name counts with its parent's (`card[number]`, `private[key]`), and `credit_card` alone loses its value. So
  *   does an `Authorization`, `Proxy-Authorization`, `Cookie` or `Set-Cookie` header. A key is compared lower-cased with
  *   every non-alphanumeric removed, so `api_key`, `api-key`, `apiKey`, `ApiKey` and the `X-Api-Key` header are one
  *   key, and a substring match redacts `passwordless` too.
@@ -34,6 +36,15 @@ class Scrubber
     /** An exception message gets more room: it is the one free text a report is read for. */
     public const MAX_MESSAGE_BYTES = 8192;
 
+    /** How much of a too long text is read past what is kept, so that a secret lying across the cut is seen whole. */
+    public const CUT_MARGIN = 320;
+
+    /** The values that only end at a closing mark (a quoted password, a URL's userinfo), when the text was cut before that mark; each with the characters it cannot be there without. */
+    private const OPEN_ENDS = [
+        '/(?:password|passwd|pwd|secret|token|api[_-]?key|signature)\w*\s*[=:]\s*\K(?:"[^"\n]*+|\'[^\'\n]*+)\z/i' => '"\'',
+        '~://\K[^\s/@]++\z~' => '/',
+    ];
+
     /** Entries kept per array: a form or header set larger than this is not a bug report's context. */
     public const MAX_ENTRIES = 100;
 
@@ -41,9 +52,25 @@ class Scrubber
     public const MAX_DEPTH = 6;
 
     /** Matched against a key normalised by {@see self::normalised()}: `api_key` is `apikey` there. */
-    private const SENSITIVE_KEY = '/password|token|secret|apikey/';
+    private const SENSITIVE_KEY = '/password|passwd|passphrase|token|secret|apikey|privatekey|accesskey/';
 
-    private const SENSITIVE_HEADER = '/^(authorization|proxyauthorization|cookie|setcookie)$/';
+    /** Short names, matched against whole words of a key ({@see self::words()}), so `discard_number`, `pwned_at` or `cv_version` stay. */
+    private const SENSITIVE_WORDS = '/(?<= )(?:pwd\S*|\S*pwd|\S*(?:cvv|cvc)2?|(?:(?:credit|debit) ?)?cards? ?(?:numbers?|num|no)\d*|cc ?(?:number|num|no))(?= )/';
+
+    /** A key that ends as a whole card does (`credit_card`): its own value goes; an array under it is walked, so that `credit_card[type]` stays. */
+    private const WHOLE_CARD = '/(?<= )(?:credit|debit) ?cards? $/';
+
+    /** Whole names, also as a server variable spells them (`HTTP_AUTHORIZATION`, `REDIRECT_HTTP_AUTHORIZATION`). */
+    private const SENSITIVE_HEADER = '/^(?:redirect|http)*(authorization|proxyauthorization|cookie|setcookie|phpauthuser)$/';
+
+    /** A name that holds both `auth` and `pw`, `pass` or `digest`: the Basic or Digest login PHP hands over (`PHP_AUTH_PW`, `php-auth-digest`, `auth_pass`). */
+    private const AUTH_SECRET = '/^(?=.*auth)(?=.*(?:pw|pass|digest))/';
+
+    /**
+     * A request HEADER's name that says its value is a credential, on the {@see self::normalised()} name: `php-auth-pw` is the Basic password again, beside `authorization`. Headers only, so that a field named
+     * `monkey` or `session_count` stays. Anything that ends in `key` is taken for one. The hub hides by the same names.
+     */
+    private const CREDENTIAL_HEADER = '/authorization|auth(?:pw|pass|user|digest)|auth$|cookie|token|secret|passw(?:or)?d|passphrase|pwd|key$|credential|assertion|jwt|oidcdata|session|clientcert|clientprincipal|originverify|signature|hmac/';
 
     private const EMAIL = '/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/';
 
@@ -79,9 +106,9 @@ class Scrubber
 
     /** A key and its value in free text (`password=hunter2`, `api_key: abc`): the value is redacted, the key stays, for the FILE scrub only. */
     /** A quoted sensitive key with a quoted string value (`"password": "hunter2"`, JSON): the value is redacted, the key and the quotes stay. The key is bounded so each quote is read once. */
-    private const FILE_JSON_SECRET = '/("[A-Za-z0-9_.\- ]{0,64}?(?:password|passwd|token|secret|api[_-]?key|authorization)[A-Za-z0-9_.\- ]{0,64}"\s*:\s*)"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+"/i';
+    private const FILE_JSON_SECRET = '/("[A-Za-z0-9_.\- ]{0,64}?(?:password|passwd|pwd|token|secret|api[_-]?key|authorization)[A-Za-z0-9_.\- ]{0,64}"\s*:\s*)"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+"/i';
 
-    private const FILE_KEY_VALUE = '/\b(password|passwd|token|secret|api[_-]?key)\b(\s*[=:]\s*)\S+/i';
+    private const FILE_KEY_VALUE = '/\b(password|passwd|pwd|token|secret|api[_-]?key)\b(\s*[=:]\s*)\S+/i';
 
     /**
      * The patterns for a FILE (up to 10 MB of a reporter's choosing). The event patterns are bounded by their caps (1 KiB, 8 KiB); over a file the email pattern would restart its local-part
@@ -121,6 +148,29 @@ class Scrubber
     }
 
     /**
+     * A request's headers, name => value: scrubbed like any value, and a header that carries a credential loses its value whatever it looks like.
+     *
+     * @param  array<array-key, mixed>  $headers
+     * @return array<array-key, mixed>
+     */
+    public function scrubHeaders(array $headers): array
+    {
+        $clean = (array) $this->scrub($headers);
+        foreach ($clean as $name => $value) {
+            if (self::credentialHeader((string) $name)) {
+                $clean[$name] = self::REDACTED;
+            }
+        }
+
+        return $clean;
+    }
+
+    public static function credentialHeader(string $name): bool
+    {
+        return preg_match(self::CREDENTIAL_HEADER, self::normalised($name)) === 1;
+    }
+
+    /**
      * A STRUCTURAL value (a frame's file, line, class and function): the built-in floor only. A client's `value_pattern` rule never applies here, so no rule can
      * change a frame, and with it the fingerprint, or make the scrub throw on it.
      */
@@ -144,7 +194,8 @@ class Scrubber
         try {
             $this->start();
 
-            return $this->redact($text, self::MAX_MESSAGE_BYTES);
+            // Hashed, never sent: cut first as it always was, so an error keeps its group.
+            return $this->clean(mb_strcut($text, 0, self::MAX_MESSAGE_BYTES, 'UTF-8'));
         } catch (Throwable) {
             return null;
         } finally {
@@ -161,7 +212,7 @@ class Scrubber
         return $count;
     }
 
-    /** One free-text field (the exception message), cut to $maxBytes first. */
+    /** One free-text field (the exception message), at most $maxBytes of it. */
     public function scrubText(string $text, int $maxBytes = self::MAX_MESSAGE_BYTES): string
     {
         $this->start();
@@ -220,7 +271,7 @@ class Scrubber
         }
     }
 
-    private function walk(mixed $value, int $depth): mixed
+    private function walk(mixed $value, int $depth, ?string $parent = null): mixed
     {
         try {
             $this->check();
@@ -245,22 +296,63 @@ class Scrubber
             if (++$kept > self::MAX_ENTRIES) {
                 break;
             }
-            $out[$key] = is_string($key) && $this->sensitive($key) ? self::REDACTED : $this->walk($item, $depth + 1);
+            // A list entry goes by the name of the list that holds it.
+            $name = is_string($key) ? $key : $parent;
+            $out[$key] = $name !== null && $this->hides($name, $parent, $item) ? self::REDACTED : $this->walk($item, $depth + 1, $name);
         }
 
         return $out;
     }
 
-    private function sensitive(string $key): bool
+    /** Is this entry's value redacted, by its own name or by its parent's name and its own together? */
+    private function hides(string $name, ?string $parent, mixed $value): bool
     {
-        $key = self::normalised($key);
+        $names = $parent === null || $parent === $name ? [$name] : [$name, $parent.' '.$name];
+        foreach ($names as $candidate) {
+            if ($this->sensitive($candidate) || (! is_array($value) && preg_match(self::WHOLE_CARD, self::words($candidate)) === 1)) {
+                return true;
+            }
+            // Under a plain `card` only a value that IS a card number goes: a playing card or a card's id stays.
+            if (str_ends_with(self::words($candidate), ' card ') && (is_string($value) || is_int($value)) && self::cardNumber((string) $value)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** 13 to 19 digits, spaces or dashes between them allowed, that pass the Luhn check every card number passes. */
+    private static function cardNumber(string $value): bool
+    {
+        $digits = str_replace([' ', '-'], '', trim($value));
+        if (preg_match('/^\d{13,19}$/D', $digits) !== 1) {
+            return false;
+        }
+        $sum = 0;
+        foreach (str_split(strrev($digits)) as $i => $digit) {
+            $n = (int) $digit * ($i % 2 === 1 ? 2 : 1);
+            $sum += $n > 9 ? $n - 9 : $n;
+        }
+
+        return $sum % 10 === 0;
+    }
+
+    private function sensitive(string $name): bool
+    {
+        $key = self::normalised($name);
         foreach ($this->rules as $rule) {
             if ($rule->kind === 'field_name' && str_contains($key, $rule->fragment())) {
                 return true;
             }
         }
 
-        return preg_match(self::SENSITIVE_KEY, $key) === 1 || preg_match(self::SENSITIVE_HEADER, $key) === 1;
+        return preg_match(self::SENSITIVE_KEY, $key) === 1 || preg_match(self::SENSITIVE_HEADER, $key) === 1 || preg_match(self::AUTH_SECRET, $key) === 1 || preg_match(self::SENSITIVE_WORDS, self::words($name)) === 1;
+    }
+
+    /** A key's words, lower-cased and each between spaces: `userPwd`, `user_pwd` and `user-pwd` are all ` user pwd `. */
+    private static function words(string $key): string
+    {
+        return ' '.strtolower(trim((string) preg_replace(['/([a-z0-9])([A-Z])/', '/([A-Z])([A-Z][a-z])/', '/[^A-Za-z0-9]+/'], ['$1 $2', '$1 $2', ' '], $key))).' ';
     }
 
     /** Lower-case, every non-alphanumeric removed: the form a key is compared in. */
@@ -269,10 +361,29 @@ class Scrubber
         return strtolower((string) preg_replace('/[^A-Za-z0-9]/', '', $key));
     }
 
+    /**
+     * At most $maxBytes of the text, cleaned BEFORE it is cut: cut first, half a secret matches no pattern and stays. Where even the longer piece ends inside the text, its own end is uncertain in the same way:
+     * a value whose closing mark lies further on is hidden to the end, and as much as was read ahead is taken off again, but never what stands before the last hidden value.
+     */
     private function redact(string $text, int $maxBytes): string
     {
+        $piece = mb_strcut($text, 0, $maxBytes + self::CUT_MARGIN, 'UTF-8');
+        if (strlen($piece) === strlen($text)) {
+            return mb_strcut($this->clean($text), 0, $maxBytes, 'UTF-8');
+        }
+        $clean = $this->clean($piece);
+        foreach (self::OPEN_ENDS as $pattern => $needs) {
+            $clean = strpbrk($clean, $needs) === false ? $clean : preg_replace($pattern, self::REDACTED, $clean) ?? self::REDACTED;
+        }
+        $hidden = strrpos($clean, self::REDACTED);
+        $kept = max($hidden === false ? 0 : $hidden + strlen(self::REDACTED), strlen($clean) - self::CUT_MARGIN);
+
+        return mb_strcut($clean, 0, min($kept, $maxBytes), 'UTF-8');
+    }
+
+    private function clean(string $text): string
+    {
         $this->check();
-        $text = mb_strcut($text, 0, $maxBytes, 'UTF-8');
         foreach (self::PATTERNS as $pattern) {
             $replaced = preg_replace($pattern, self::REDACTED, $text);
             if ($replaced === null) {

@@ -10,6 +10,7 @@ use RunResq\Sensor\Contracts\Counter;
 use RunResq\Sensor\Contracts\RelayTransport;
 use RunResq\Sensor\Contracts\Transport;
 use RunResq\Sensor\Scrub\PiiRulesStore;
+use RunResq\Sensor\Scrub\Scrubber;
 use RunResq\Sensor\Sensor;
 use RunResq\Sensor\Transport\HttpTransport;
 use RunResq\Sensor\Wire\EventEncoder;
@@ -67,6 +68,7 @@ final class Flusher
         private readonly ?ReportDrain $reports = null,
         private readonly ?CountsReport $counts = null,
         private readonly ?PiiRulesStore $piiRules = null,
+        private readonly bool $fetchesRules = true,
     ) {
         $this->clock = $clock ?? fn (): float => microtime(true);
         $this->alarm = $alarm ?? function (string $message): void {
@@ -125,11 +127,11 @@ final class Flusher
         }
         try {
             if ($events) {
+                // An install that has never fetched the client's privacy rules asks BEFORE its first events leave; a failed request holds nothing back.
+                $first = $this->piiRules !== null && ! $this->piiRules->fetched() && $this->refreshRules();
                 $this->flushEvents($budgetSeconds);
-                $state = $this->buffer->state();
-                // Same gate as the counts report: a halted or backing-off sensor adds no call that would wait for the same refusal.
-                if ($this->piiRules !== null && $this->transport instanceof RelayTransport && $state['halted_version'] !== $this->version && ($this->clock)() >= $state['next_attempt_at']) {
-                    $this->piiRules->refreshIfStale($this->transport); // the flush's own hub call; the capture path only reads the file
+                if (! $first) {
+                    $this->refreshRules();
                 }
             }
         } finally {
@@ -148,6 +150,67 @@ final class Flusher
         }
     }
 
+    /** The flush's own call for the client's PII rules; the capture path only reads the file. True when it was asked (a failure is swallowed by the store). */
+    private function refreshRules(): bool
+    {
+        $state = $this->buffer->state();
+        // Same gate as the counts report: a halted or backing-off sensor adds no call that would wait for the same refusal.
+        if (! $this->fetchesRules || $this->piiRules === null || ! $this->transport instanceof RelayTransport || $state['halted_version'] === $this->version || ($this->clock)() < $state['next_attempt_at']) {
+            return false;
+        }
+        $this->piiRules->refreshIfStale($this->transport);
+
+        return true;
+    }
+
+    /**
+     * Waiting events, cleaned with the client's rules as they are NOW on their way out: one captured before the rules were fetched does not leave without them.
+     *
+     * @param  list<array<string, mixed>>  $events  wire events
+     * @return list<array<string, mixed>>
+     */
+    private function cleaned(array $events): array
+    {
+        // Credential headers go first, rules or none: an event an older version left waiting may still hold one.
+        $events = array_map(function (array $event): array {
+            foreach ((array) ($event['request_context']['headers'] ?? []) as $i => $pair) {
+                if (is_array($pair) && is_string($pair['name'] ?? null) && Scrubber::credentialHeader($pair['name'])) {
+                    $event['request_context']['headers'][$i]['value'] = Scrubber::REDACTED;
+                }
+            }
+
+            return $event;
+        }, $events);
+        $rules = $this->piiRules?->rules() ?? [];
+        if ($rules === []) {
+            return $events;
+        }
+        $scrubber = new Scrubber(rules: $rules);
+
+        return array_map(function (array $event) use ($scrubber): array {
+            if (is_string($event['message'] ?? null)) {
+                $event['message'] = $scrubber->scrubText($event['message']);
+            }
+            if (is_string($event['route'] ?? null)) {
+                $event['route'] = $scrubber->scrub($event['route']);
+            }
+            if (is_string($event['request_context']['url_path'] ?? null)) {
+                $event['request_context']['url_path'] = $scrubber->scrub($event['request_context']['url_path']);
+            }
+            foreach (['headers', 'input'] as $field) {
+                foreach ((array) ($event['request_context'][$field] ?? []) as $i => $pair) {
+                    if (is_array($pair) && is_string($pair['name'] ?? null) && is_string($pair['value'] ?? null)) {
+                        // Scrubbed under its own name, so that a rule about a field name reaches it.
+                        $clean = (array) $scrubber->scrub([$pair['name'] => $pair['value']]);
+                        $event['request_context'][$field][$i]['value'] = reset($clean);
+                    }
+                }
+            }
+
+            return $event;
+        }, $events);
+    }
+
     /** Runs under the flush lock. */
     private function flushEvents(int $budgetSeconds): void
     {
@@ -164,7 +227,7 @@ final class Flusher
                 return;
             }
             $sent = true;
-            $result = $this->transport->send((new EventEncoder)->batch(array_column($entries, 'event')));
+            $result = $this->transport->send((new EventEncoder)->batch($this->cleaned(array_column($entries, 'event'))));
             $ids = array_column($entries, 'id');
             $status = $result->status;
             if ($status >= 200 && $status < 300) {

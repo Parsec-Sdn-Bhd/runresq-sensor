@@ -30,6 +30,12 @@ final class PiiRulesStore
         }
     }
 
+    /** Whether the hub's rules have ever been stored. */
+    public function fetched(): bool
+    {
+        return is_file($this->path);
+    }
+
     public function refreshIfStale(RelayTransport $transport): void
     {
         try {
