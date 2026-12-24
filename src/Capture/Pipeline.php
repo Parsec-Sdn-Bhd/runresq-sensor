@@ -58,7 +58,7 @@ final class Pipeline
     {
         try {
             $raw = $this->capture->build($e, $request, $this->environment, $this->release, $this->basePath) + $this->requestPath($e, $request);
-            $scrubbed = $this->scrubbed($raw);
+            $scrubbed = $this->scrubbed($raw, Scrubber::databaseError($e));
             $this->sink->deliver($this->encoder->event($scrubbed));
             $this->captured();
         } catch (Throwable) {
@@ -74,11 +74,11 @@ final class Pipeline
      * @param  array<string, mixed>  $raw
      * @return array<string, mixed> the event, free text scrubbed, with the sensor-local fingerprint of the scrubbed values
      */
-    private function scrubbed(array $raw): array
+    private function scrubbed(array $raw, bool $database): array
     {
         $event = $raw;
         $redacted = 0;
-        $message = fn (): string => in_array('message', self::structural(), true) ? (string) $this->scrubber->scrubStructural((string) $raw['message']) : $this->scrubber->scrubText((string) $raw['message']);
+        $message = fn (): string => in_array('message', self::structural(), true) ? (string) $this->scrubber->scrubStructural((string) $raw['message']) : $this->scrubber->scrubText((string) $raw['message'], database: $database);
         $event['message'] = $this->field($message, $redacted, Scrubber::REDACTED);
         $event['headers'] = $this->field(fn (): array => $this->scrubber->scrubHeaders($raw['headers']), $redacted, []);
         foreach (['stack_frames', 'route', 'url_path', 'input'] as $field) {

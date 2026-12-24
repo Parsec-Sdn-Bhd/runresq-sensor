@@ -189,7 +189,7 @@ final class Flusher
 
         return array_map(function (array $event) use ($scrubber): array {
             if (is_string($event['message'] ?? null)) {
-                $event['message'] = $scrubber->scrubText($event['message']);
+                $event['message'] = $scrubber->scrubText($event['message'], database: Scrubber::databaseClass((string) ($event['exception_class'] ?? '')));
             }
             if (is_string($event['route'] ?? null)) {
                 $event['route'] = $scrubber->scrub($event['route']);

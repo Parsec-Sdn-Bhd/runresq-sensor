@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.5 (2026-12-24)
+
+A privacy release: 0.4.4 with this fix and nothing else. No setting and no data format changes, so update with `composer update runresq/sensor`.
+
+**What could leave your server before.** A database error can repeat what your app gave the database, and parts of that were sent with the error: everything after the first line of SQL written over several lines, a duplicate or rejected value the database quoted back, and, in the opt-in SQL breadcrumbs, double-quoted values and parts of values behind a backslash or a `#` comment.
+
+**What is removed now**, on your server, before anything is sent: everything in the query from the point where a value can first stand, also over several lines; the values a database quotes, and names it cannot be sure are names (an unknown column, for example); PostgreSQL's `CONTEXT:` lines; and in breadcrumbs dollar-quoted and double-quoted values; where a statement can be read two ways, only what stands before its first quoted text is kept. Names of tables and constraints stay where the sentence shows they are names.
+
+**After the update** some errors open one new ticket, once: SQL written over several lines, SQL with a function call or a selected value before its first condition, errors naming a column that does not exist, and other database errors that quote something. The old ticket gets no more events and can be closed. A query written on one line with its values after `where`, `values` or `set` keeps its ticket. With `RUNRESQ_FINGERPRINT_KEY` set, no error changes ticket.
+
+Errors already sent are not changed by this update.
+
 ## 0.4.4 (2026-12-24)
 
 A privacy release: 0.4.3 with these fixes and nothing else. No setting and no data format changes, so update with `composer update runresq/sensor`.

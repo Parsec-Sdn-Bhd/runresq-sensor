@@ -365,7 +365,7 @@ final class SensorServiceProvider extends ServiceProvider
             try {
                 $ring = $this->app->make(BreadcrumbRing::class);
                 if ($ring->active()) {
-                    $ring->add($query->sql);
+                    $ring->add($query->sql, $query->connection->getDriverName());
                 }
             } catch (Throwable) {
                 // Never into a query.

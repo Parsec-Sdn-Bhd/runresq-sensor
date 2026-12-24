@@ -36,12 +36,12 @@ final class BreadcrumbRing
         return $this->active;
     }
 
-    public function add(string $sql): void
+    public function add(string $sql, string $driver = 'pgsql'): void
     {
         if (! $this->active) {
             return;
         }
-        $shape = SqlShape::of($sql);
+        $shape = SqlShape::of($sql, $driver);
         if ($shape === '') {
             return;
         }

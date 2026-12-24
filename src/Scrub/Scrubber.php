@@ -74,6 +74,118 @@ class Scrubber
 
     private const EMAIL = '/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/';
 
+    /**
+     * Laravel interpolates a QueryException's bindings UNQUOTED, so in its SQL part a value cannot be told from SQL. What is KEPT is the shape up to the first place a value can stand: quoted names, a table's name, an INSERT's
+     * column list, the words listed here, and the keyword that takes values. Everything after it goes, to the end, whatever it holds. {QUOTED} and {NAME} are filled by {@see self::sqlRule()}.
+     * A table or alias is not taken where a selected value can stand (`select from …`, `, as …`). LINEAR: possessive throughout, and what follows the shape is taken in one pass.
+     */
+    private const SQL = '/\bSQL:\s*+(?>
+            \s++ | [,().*;]
+          | into\b\s++{NAME}(?:\s*+\((?>\s*+{NAME}\s*+,)*+\s*+{NAME}\s*+\))?+
+          | (?<!select\s)(?<!distinct\s)(?<!by\s)(?<![,(]\s)(?<![,(])(?:from|join|as)\b\s++{NAME}
+          | (?:update|table)\b\s++{NAME}
+          | on\b\s++{QUOTED}(?>\.{QUOTED})*+\s*+=\s*+{QUOTED}(?>\.{QUOTED})*+
+          | (?:count|max|min|sum|avg)\b(?=\s*+\()
+          | (?:limit|offset)\b\s++\d{1,9}+\b
+          | select\b\s++1\b(?!\.)
+          | (?:select|distinct|insert|ignore|delete|from|left|right|inner|outer|cross|join|union|all|exists|alter|create|drop|truncate|table|column|add|index|unique|constraint|update|into|order|group|by|asc|desc|for|aggregate)\b
+          | {QUOTED}(?>\.(?>{QUOTED}|\*))*+
+        )*+
+        (?:(?:values|set|where|having|in|like|between)\b)?+
+        \K(?>[\s\S]+(?=\)\s*+\z)|(?!\)\s*+\z)[\s\S]++)/ix';
+
+    /** Laravel's own end of a database's message: `(Connection: …, SQL: …` or `(SQL: …`. The last one; what stands before it is the database's sentence. */
+    private const SUFFIX = '/\A([\s\S]*)(\s\((?:Connection: [^)\n]{0,300}?(?:, SQL: [\s\S]*+|\)\s*+\z)|SQL: [\s\S]*+))\z/';
+
+    /**
+     * What the databases say they were given, in their sentence (before Laravel's SQL part). Where a value stands in quotes the quotes stay, so that the message groups as it did; the first four take the quotes too,
+     * as they always have.
+     */
+    private const DATABASE = [
+        // MySQL, MariaDB. Where the value may hold quotes, these take all there is between the first and the last.
+        '/\bDuplicate entry \K\'(?>[\s\S]*\'(?= for key\b)|[\s\S]*+)/',
+        '/\bIncorrect [A-Za-z0-9_ ]{1,30} value: \K\'(?>[\s\S]*\'(?= for column\b)|[\s\S]*+)/',
+        '/\bTruncated incorrect [A-Za-z0-9_ ]{1,30} value: \'\K(?>[\s\S]*(?=\'(?:\.|\s*+(?:CONTEXT:|LINE \d|\z)))|[\s\S]*+)/',
+        '/\bsyntax to use near \'\K(?>[\s\S]*(?=\' at line \d)|[\s\S]*+)/',
+        '/\bUnknown column \'\K(?>[\s\S]*(?=\' in \')|[\s\S]*+)/',
+        '/\bIllegal [a-z]{1,20} \'\K(?>[\s\S]*(?=\' value found)|[\s\S]*+)/',
+        '/\bout of range in \'\K(?>[\s\S]*(?=\'\s*+\z)|[\s\S]*+)/',
+        '/\bXPATH syntax error: \'\K(?>[\s\S]*(?=\'\s*+\z)|[\s\S]*+)/',
+        // PostgreSQL.
+        '/\binvalid input (?:syntax for(?: type)?|value for enum)[\w ]{0,40}: \K"(?>[\s\S]*"(?=\s*+(?:CONTEXT:|LINE \d|\z))|[\s\S]*+)/',
+        '/\b(?:out of range|malformed (?:array|record|range) literal): "\K(?>[\s\S]*(?="(?:\.|\s*+(?:CONTEXT:|LINE \d|\z)))|[\s\S]*+)/',
+        '/\bvalue \K"[0-9.+\-]{1,64}+"(?= is out of range\b)/',
+        '/\bvalue "\K[^"\n]{0,400}+(?=" is out of range\b)/',
+        '/\binvalid value "\K(?>[\s\S]*(?=" for ")|[\s\S]*+)/',
+        '/\binvalid value for parameter "\w{1,60}+": "\K(?>[\s\S]*(?="(?:\.|\s*+(?:CONTEXT:|LINE \d|\z)))|[\s\S]*+)/',
+        '/\btime zone "\K(?>[\s\S]*(?=" not recognized)|[\s\S]*+)/',
+        '/\bunit "\K(?>[\s\S]*(?=" not recognized)|[\s\S]*+)/',
+        '/\bunterminated (?:quoted string|quoted identifier) at or near "\K(?>[\s\S]*(?="(?:\.|\s*+(?:CONTEXT:|LINE \d|\z)))|[\s\S]*+)/',
+        '/\bparameter \$\d{1,5}+ = \'\K(?>[\s\S]*(?=\'(?:\.|\s*+(?:CONTEXT:|LINE \d|\z)))|[\s\S]*+)/',
+        '/\bKey \([^\n]{0,200}?\)=\(\K(?>[\s\S]{0,400}(?=\) (?:already exists|is (?:not present|still referenced)))|[\s\S]*+)/i',
+        '/\bCONTEXT:\s*+\K(?!\[REDACTED\]\z)[\s\S]++/',
+        '/\bFailing row contains \(\K(?>[\s\S]*(?=\)\.?\s*+(?:CONTEXT:|\z))|[\s\S]*+)/',
+        '/\bsyntax error at or near "\K(?>[\s\S]*(?="\s*+(?:LINE \d|\z))|[\s\S]*+)/',
+        '/\bLINE \d{1,9}+: \K[\s\S]++/',
+        '/\bmissing FROM-clause entry for table "\K(?>[\s\S]*(?="(?:\.|\s*+(?:CONTEXT:|LINE \d|\z)))|[\s\S]*+)/',
+        // SQLite says an unquoted dotted VALUE is a column, so here every name goes.
+        '/(?<!at or )\bnear "\K(?>[\s\S]*(?=": syntax error)|[\s\S]*+)/',
+        '/\bunrecognized token: "\K(?>[\s\S]*(?="(?:\.|\s*+(?:CONTEXT:|LINE \d|\z)))|[\s\S]*+)/',
+        '/\b(?:no such column:|has no column named) \K[\s\S]++/',
+        // SQL Server.
+        '/\bIncorrect syntax near \'\K(?>[\s\S]*(?=\'(?:\.|\s*+(?:CONTEXT:|LINE \d|\z)))|[\s\S]*+)/',
+        '/\bInvalid column name \'\K(?>[\s\S]*(?=\'\.)|[\s\S]*+)/',
+        '/\bConversion failed when converting [\w ]{0,60}?value \'\K(?>[\s\S]*(?=\' to data type)|[\s\S]*+)/',
+        '/\bThe conversion of the [\w ]{0,30}?value \'\K(?>[\s\S]*(?=\' overflowed)|[\s\S]*+)/',
+        '/\bUnclosed quotation mark after the character string \'\K(?>[\s\S]*(?=\'(?:\.|\s*+(?:CONTEXT:|LINE \d|\z)))|[\s\S]*+)/',
+        '/\bThe duplicate key value is \(\K(?>[\s\S]*(?=\)\.\s*+\z)|[\s\S]*+)/',
+        '/\bTruncated value: \'\K(?>[\s\S]*(?=\'(?:\.|\s*+(?:CONTEXT:|LINE \d|\z)))|[\s\S]*+)/',
+        // MongoDB, Mongoose, Prisma (whose validation error prints the whole call: its first line and last paragraph stay).
+        '/\bdup key: \K\{[\s\S]*+/',
+        '/\bfailed for value \K(?!\[REDACTED\])(?>[\s\S]*(?= \(type \w{1,40}\) at path\b| at path ")|[\s\S]*+)/',
+        '/`\K(?!\[REDACTED\])[^`]{0,400}+(?=` is not a valid enum value)/',
+        '/\bunknown (?:top level )?operator: \K[\s\S]++/',
+        '/\bInvalid `[^`\n]{0,80}+` invocation[^\n]*+\n\K(?=[\s\S]*?\{)(?!\[REDACTED\]\n)[\s\S]*(?=\n[^\n]*+\z)/',
+    ];
+
+    /**
+     * A database's sentence, by how it begins or a mark it carries. In one, what stands in quotes goes unless the whole sentence is one of {@see self::WHOLE}: `for key 'users_email_unique'` stays, `time zone "…"` goes.
+     */
+    private const IS_DATABASE = '/SQLSTATE\[|You have an error in your SQL syntax|\bE11000 |\bnear "|\bSQL: |\b(?:ERROR|DETAIL|CONTEXT): |\bGeneral error: |\A\d{4} |\[Microsoft\]|\b(?:XPATH syntax error|Unclosed quotation mark|The conversion of the|Conversion failed|Incorrect syntax near|Invalid column name|Truncated value|Truncated incorrect|Illegal \w+ |Incorrect [\w ]{0,40}value: )|\bKey \(|\bThe duplicate key value|\b(?:no such column|Unknown column|Duplicate entry|missing FROM-clause|Failing row contains|invalid input (?:syntax|value)|out of range(?:: "| in \'| for type )|syntax error at or near)\b|\btime zone "|\bcolumn "/';
+
+    /**
+     * The only quoted names that stay: whole sentences of a database in which a value cannot stand, as the words before the quote and after it. `column "x" does not exist`, `for table "x"` and `Unknown table 'x'`
+     * can each hold a value, so a schema word alone is not enough.
+     */
+    private const WHOLE = [
+        ['/\brelation $/', '/\A (?:does not exist|already exists)/'],
+        ['/\bcolumn $/', '/\A of relation "/'],
+        ['/["\]] of relation $/', '//'],
+        ['/\bnull value in column $/', '/\A (?:of relation|violates) /'],
+        ['/\bviolates (?:unique |foreign key |check |exclusion )?constraint $|\bfor key $|\bKEY constraint $|\bserver (?:at|on socket) $/', '//'],
+        ['/\b(?:insert or update|update or delete) on table $|\brow for relation $/', '/\A violates /'],
+        ['/\bis (?:not present in|still referenced from) table $/', '//'],
+        ['/\bat path $|\bfor model $/', '//'],
+        ['/\bfor parameter $/', '/\A: /'],
+        ['/\bTable $/', '/\A (?:doesn\'t exist|already exists)/'],
+        ['/\bColumn $/', '/\A cannot be null/'],
+        ['/\bField $/', '/\A doesn\'t have a default value/'],
+        ['/\bfor column $/', '/\A at row \d/'],
+        ['/\bAccess denied for user (?:\'[^\'\n]*\'@)?$/', '//'],
+        ['/\bwould be truncated in table (?:\'[^\'\n]*\', column )?$|\bduplicate key in object $/', '//'],
+    ];
+
+    /** The classes of a database's errors, by name: a subclass with a name of its own is known by {@see self::databaseError()} where the class can be asked. */
+    private const DATABASE_CLASS = '/(?:^|\\\\)(?:PDOException|QueryException|UniqueConstraintViolationException|DeadlockException|mysqli_sql_exception)$|^Doctrine\\\\DBAL\\\\|^MongoDB\\\\Driver\\\\|^(?:MongoServerError|MongoBulkWriteError|MongoError|CastError|SqliteError|DatabaseError|RequestError|QueryFailedError)$|^Sequelize|^PrismaClient/';
+
+    /** Knex writes the query in front of what the database said: that front takes the SQL rule. */
+    private const QUERY_FIRST = '/\A(?=select\b[\s\S]*?\bfrom\b|insert (?:ignore )?into\b|update\s++\S++\s++set\b|delete\s++from\b|replace\s++into\b|with\s++\S++\s++as\s*+\()([\s\S]*)( - [\s\S]*+)\z/i';
+
+    private const QUOTED_TEXT = '/(?<![\w])(?<q>[\'"])(?<v>(?>(?!\k<q>(?!\w))[\s\S])*+)(?<c>\k<q>|\z)/';
+
+    /** The column names that are values: the quoted name goes although `column` stands before it. */
+    private const NO_COLUMN = '/\bcolumn "\K(?>(?!" (?:does not exist|of relation)\b)[\s\S])*+(*SKIP)(?=" does not exist\b)|\bInvalid column name \'\K(?>[\s\S]*(?=\'\.)|[\s\S]*+)|\bmissing FROM-clause entry for table "\K[\s\S]++/';
+
     /** Applied in order; each is a pair of pattern and replacement. */
     private const PATTERNS = [
         // The bindings of a Laravel QueryException message: Laravel interpolates them UNQUOTED, so a value cannot be told from SQL and the tail goes, from the first keyword that takes values to the clause's closing
@@ -213,11 +325,41 @@ class Scrubber
     }
 
     /** One free-text field (the exception message), at most $maxBytes of it. */
-    public function scrubText(string $text, int $maxBytes = self::MAX_MESSAGE_BYTES): string
+    public function scrubText(string $text, int $maxBytes = self::MAX_MESSAGE_BYTES, bool $database = false): string
     {
         $this->start();
 
-        return $this->redactOrMark($text, $maxBytes);
+        return $this->redactOrMark($text, $maxBytes, message: true, database: $database);
+    }
+
+    /** Is this error a database's, or one that wraps a database's? A wrapper often repeats its text. */
+    public static function databaseError(Throwable $e): bool
+    {
+        for ($i = 0; $e !== null && $i < 10; $i++, $e = $e->getPrevious()) {
+            if (self::databaseKind($e) || self::databaseClass($e::class)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** A driver's own exception, or one that extends or implements it. Named as text: the application need not have the package. */
+    private static function databaseKind(Throwable $e): bool
+    {
+        foreach (['PDOException', 'mysqli_sql_exception', 'Doctrine\DBAL\Exception', 'MongoDB\Driver\Exception\Exception'] as $class) {
+            if ($e instanceof $class) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** By the class's name alone, for an event that waits to be sent. */
+    public static function databaseClass(string $class): bool
+    {
+        return preg_match(self::DATABASE_CLASS, $class) !== 0;
     }
 
     /**
@@ -260,10 +402,10 @@ class Scrubber
     }
 
     /** A value whose scrub fails is redacted whole and counted; the event is still delivered. */
-    private function redactOrMark(string $text, int $maxBytes): string
+    private function redactOrMark(string $text, int $maxBytes, bool $message = false, bool $database = false): string
     {
         try {
-            return $this->redact($text, $maxBytes);
+            return $this->redact($text, $maxBytes, $message, $database);
         } catch (Throwable) {
             $this->redacted++;
 
@@ -365,13 +507,13 @@ class Scrubber
      * At most $maxBytes of the text, cleaned BEFORE it is cut: cut first, half a secret matches no pattern and stays. Where even the longer piece ends inside the text, its own end is uncertain in the same way:
      * a value whose closing mark lies further on is hidden to the end, and as much as was read ahead is taken off again, but never what stands before the last hidden value.
      */
-    private function redact(string $text, int $maxBytes): string
+    private function redact(string $text, int $maxBytes, bool $message = false, bool $database = false): string
     {
         $piece = mb_strcut($text, 0, $maxBytes + self::CUT_MARGIN, 'UTF-8');
         if (strlen($piece) === strlen($text)) {
-            return mb_strcut($this->clean($text), 0, $maxBytes, 'UTF-8');
+            return mb_strcut($this->clean($text, $message, $database), 0, $maxBytes, 'UTF-8');
         }
-        $clean = $this->clean($piece);
+        $clean = $this->clean($piece, $message, $database);
         foreach (self::OPEN_ENDS as $pattern => $needs) {
             $clean = strpbrk($clean, $needs) === false ? $clean : preg_replace($pattern, self::REDACTED, $clean) ?? self::REDACTED;
         }
@@ -381,9 +523,13 @@ class Scrubber
         return mb_strcut($clean, 0, min($kept, $maxBytes), 'UTF-8');
     }
 
-    private function clean(string $text): string
+    /** @param  bool  $message  an exception message as it is SENT: the database rules apply. The hashed text ({@see self::floorText()}) keeps the rules it always had. */
+    private function clean(string $text, bool $message = false, bool $database = false): string
     {
         $this->check();
+        if ($message) {
+            $text = self::database($text, $database, fn (?string $done): string => $done ?? throw new RuntimeException('scrub pattern failed: '.preg_last_error_msg()));
+        }
         foreach (self::PATTERNS as $pattern) {
             $replaced = preg_replace($pattern, self::REDACTED, $text);
             if ($replaced === null) {
@@ -394,6 +540,66 @@ class Scrubber
         }
 
         return $this->applyRules($text);
+    }
+
+    /**
+     * A database error's message without what it was given. The named sentences run on every text; what else stands in quotes goes where the error's class or its words say a database wrote it.
+     * $done is given each result of a pattern, null when the engine gave up: a failed pattern never lets the text through.
+     */
+    private static function database(string $message, bool $class, \Closure $done): string
+    {
+        $text = $done(preg_replace(self::sqlRule($message), self::REDACTED, $message));
+        $front = preg_match(self::QUERY_FIRST, $text, $knex);
+        if ($front === 1) {
+            $query = 'SQL: '.$knex[1];
+            $text = substr($done(preg_replace(self::sqlRule($query), self::REDACTED, $query)), 5).$knex[2];
+        }
+        $suffix = preg_match(self::SUFFIX, $text, $parts);
+        $words = preg_match(self::IS_DATABASE, $text);
+        if ($front === false || $suffix === false || $words === false) {
+            $done(null);
+        }
+        [$sentence, $sql] = $suffix === 1 ? [$parts[1], $parts[2]] : [$text, ''];
+        foreach ([...self::DATABASE, self::NO_COLUMN] as $pattern) {
+            $sentence = $done(preg_replace($pattern, self::REDACTED, $sentence));
+        }
+        if (! $class && $words === 0) {
+            return $sentence.$sql;
+        }
+        $subject = $sentence;
+        $sentence = $done(preg_replace_callback(self::QUOTED_TEXT, function (array $m) use ($subject): string {
+            [$found, $at] = $m[0];
+            [$q, $v, $c] = [$m['q'][0], $m['v'][0], $m['c'][0]];
+            if ($v === '' || $v === self::REDACTED || preg_match('/\A(?:field list|where clause|order clause|on clause|having clause|group statement)\z/', $v) === 1) {
+                return $found;
+            }
+            $before = substr($subject, max(0, $at - 160), min($at, 160));
+            $after = substr($subject, $at + strlen($found), 40);
+            foreach ($c === '' ? [] : self::WHOLE as [$first, $then]) {
+                if (preg_match($first, $before) === 1 && preg_match($then, $after) === 1) {
+                    return $found;
+                }
+            }
+
+            return $q.self::REDACTED.$c;
+        }, $sentence, flags: PREG_OFFSET_CAPTURE));
+
+        return $sentence.$sql;
+    }
+
+    /**
+     * The SQL rule for this message. A double quote is a NAME only where the database is known to be PostgreSQL, SQLite or SQL Server, by the connection's name or by its own words; everywhere else, a connection
+     * with a name of its own included, it holds a value.
+     */
+    private static function sqlRule(string $message): string
+    {
+        $known = preg_match('/\bConnection: (?:pgsql|sqlite|sqlsrv)\b|SQLSTATE\[[0-9A-Z]{5}\]:[^\n]{0,80}?\bERROR: |General error: 1 (?:no such|near "|table )|\[Microsoft\]/', $message) === 1;
+        // A backtick in the SQL is MySQL's quoting.
+        $from = stripos($message, 'SQL:');
+        $names = $known && ($from === false || strpos($message, '`', $from) === false);
+        $quoted = '(?:`[^`]*+`|\[[^\]\n]*+\]'.($names ? '|"[^"\n]*+"' : '').')';
+
+        return strtr(self::SQL, ['{QUOTED}' => $quoted, '{NAME}' => '(?>'.$quoted.'|[A-Za-z_][\w$]*+)(?>\.(?>'.$quoted.'|[A-Za-z_][\w$]*+))*+']);
     }
 
     /** The client's value patterns, after the built-ins, with the JIT off so the backtrack limit holds: a rule that gives up fails the scrub of that value, which is redacted whole. */
