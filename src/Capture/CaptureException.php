@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace RunResq\Sensor\Capture;
 
-use Illuminate\Http\Request;
-use Illuminate\Routing\Route;
-use Illuminate\Support\Carbon;
+use RunResq\Sensor\Platform;
 use RunResq\Sensor\Scrub\Scrubber;
 use RunResq\Sensor\Sensor;
 use Throwable;
@@ -26,20 +24,22 @@ final class CaptureException
      *     http_method: ?string, url_path: ?string, headers: array<string, mixed>, input: array<string, mixed>,
      *     environment_name: string, release_version: string, occurred_at: string, sensor_version: string, sensor_event_id: string}
      */
-    public function build(Throwable $e, ?Request $request, string $environment, ?string $release, string $basePath): array
+    public function build(Throwable $e, ?object $request, string $environment, ?string $release, string $basePath): array
     {
+        $request = Platform::request($request);
+
         return [
-            'exception_class' => $e::class,
-            'message' => $e->getMessage(),
+            'exception_class' => self::named($e::class),
+            'message' => self::named($e->getMessage()),
             'stack_frames' => $this->frames($e, $basePath),
-            'route' => $request === null ? null : '/'.ltrim($this->routeUri($request), '/'),
+            'route' => $request === null ? null : '/'.ltrim($request->routeUri(), '/'),
             'http_method' => $request?->method(),
             'url_path' => $request === null ? null : '/'.ltrim($request->path(), '/'),
-            'headers' => $request === null ? [] : array_map(fn (array $v): string => implode(', ', $v), $request->headers->all()),
-            'input' => $request === null ? [] : $request->all(),
+            'headers' => $request === null ? [] : $request->headers(),
+            'input' => $request === null ? [] : $request->input(),
             'environment_name' => $environment,
             'release_version' => $release ?? 'unknown',
-            'occurred_at' => Carbon::now('UTC')->format('Y-m-d\TH:i:s.u\Z'),
+            'occurred_at' => Platform::now()->format('Y-m-d\TH:i:s.u\Z'),
             'sensor_version' => Sensor::VERSION,
             'sensor_event_id' => self::eventId(),
         ];
@@ -59,13 +59,10 @@ final class CaptureException
         return substr($h, 0, 8).'-'.substr($h, 8, 4).'-'.substr($h, 12, 4).'-'.substr($h, 16, 4).'-'.substr($h, 20, 12);
     }
 
-    /** The matched route's URI pattern, else the path (a 404 matched none). */
-    private function routeUri(Request $request): string
+    /** PHP names an anonymous class `class@anonymous`, a NUL, the file's full path, its line and a counter: the hub refuses a NUL, and the path says nothing the frame does not. The name ends at `@anonymous`. */
+    private static function named(string $text): string
     {
-        /** @var Route|null $route the framework types it non-null, but an unmatched request has none */
-        $route = $request->route();
-
-        return $route === null ? $request->path() : $route->uri();
+        return str_contains($text, "@anonymous\0") ? (preg_replace('/@anonymous\x00[^\n\x00]*?(?::\d+\$[0-9a-f]+|\z)/', '@anonymous', $text) ?? $text) : $text;
     }
 
     /**
@@ -87,8 +84,8 @@ final class CaptureException
             $frames[] = array_filter([
                 'file' => $relative($frame['file'] ?? null),
                 'line' => $frame['line'] ?? null,
-                'class' => $frame['class'] ?? null,
-                'function' => $frame['function'],
+                'class' => isset($frame['class']) ? self::named($frame['class']) : null,
+                'function' => self::named($frame['function']),
             ], fn (mixed $v): bool => $v !== null);
         }
 

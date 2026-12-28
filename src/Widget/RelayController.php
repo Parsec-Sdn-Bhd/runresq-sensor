@@ -11,6 +11,7 @@ use Illuminate\Http\Response;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use RunResq\Sensor\Buffer\CountsReport;
 use RunResq\Sensor\Buffer\ReportBuffer;
 use RunResq\Sensor\Buffer\RingBuffer;
 use RunResq\Sensor\Contracts\AttachmentRelayTransport;
@@ -34,6 +35,7 @@ use Throwable;
  *   temporary upload, scrubbed in memory ({@see Scrubber::scrubFile()}) and sent; it is never written to the buffer or to disk, and a hub that cannot be reached is `503 capture_failed` (the widget keeps the form),
  *   never a buffered report without its file. Only {@see ReportFile::SCRUBBABLE} types are accepted; any other whitelisted type, a file that is not text and any scrub failure is `attachment_scrub_failed`
  *   and nothing is sent. The caps are the relay's own: one file, 10 MB, a multipart body bound.
+ * - The relay adds this app's environment name (`environment_name`, the error events' own) to every report, buffered ones included: the hub opens a ticket only for production or an environment an operator switched on.
  * - The reporter's address is Laravel's own `$request->ip()` (the host's trusted-proxy setting decides what a forwarding header is worth); the package reads no
  *   forwarding header and takes nothing of the sort from the body.
  * - Every answer is `Cache-Control: no-store`, `nosniff`, and carries no cookie and no CORS header.
@@ -44,7 +46,7 @@ final class RelayController
 
     private const LOG_EVERY_S = 60;
 
-    public const CAPTURE_FAILED = 'capture_failed_reports';
+    public const CAPTURE_FAILED = CountsReport::CAPTURE_FAILED;
 
     /** The free-text fields scrubbed before a report is buffered. */
     private const SCRUBBED_FIELDS = ['description', 'route', 'browser', 'release_version'];
@@ -95,6 +97,7 @@ final class RelayController
             if ($checked['errors'] !== []) {
                 return $this->problem($checked['errors']);
             }
+            $checked['body'] += self::environment();
             $address = $request->ip();
             $address = is_string($address) && filter_var($address, FILTER_VALIDATE_IP) !== false ? $address : null;
             $key = $key === null ? Str::uuid()->toString() : strtolower($key);
@@ -131,6 +134,7 @@ final class RelayController
         if ($checked['errors'] !== []) {
             return $this->problem($checked['errors']);
         }
+        $checked['body'] += self::environment();
         $file = $request->file('file');
         if (! $file instanceof UploadedFile) {
             return $this->problem([['field' => 'file', 'rule' => 'required']]);
@@ -179,6 +183,19 @@ final class RelayController
         }
 
         return $this->passThrough($result);
+    }
+
+    /**
+     * This app's environment name, as its error events carry it, for the hub's ticket gate (a report from an environment that opens no tickets is refused there). Never from the body: the widget
+     * cannot name it. A name the hub would refuse (empty, over 40 characters, a control character) is left out, and the hub treats the report as one from an older sensor.
+     *
+     * @return array{environment_name?: string}
+     */
+    private static function environment(): array
+    {
+        $name = trim((string) (config('runresq-sensor.environment') ?? app()->environment()));
+
+        return $name !== '' && mb_strlen($name) <= 40 && preg_match('/[\x00-\x1F\x7F]/', $name) !== 1 ? ['environment_name' => $name] : [];
     }
 
     /** The answer for a relay refusal of the file, in the hub's problem shape (the widget maps `code` to its sentence). */
@@ -322,7 +339,8 @@ final class RelayController
     private function passThrough(Result $result): JsonResponse
     {
         $status = $result->status;
-        if (($status < 200 || $status >= 300) && ($status < 400 || $status >= 500)) {
+        // Only the hub's own answer is passed on: a sign-in page's 200 is not "sent", and a proxy's or a firewall's 4xx is not RunRESQ refusing the report.
+        if (! ($result->taken('reference') && is_string($result->body['data']['reference'] ?? null)) && ! $result->fromHub()) {
             return $this->error(502, 'upstream_error');
         }
         $headers = $result->retryAfter === null ? [] : ['Retry-After' => (string) $result->retryAfter];

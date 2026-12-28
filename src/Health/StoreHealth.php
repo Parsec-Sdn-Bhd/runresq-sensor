@@ -59,6 +59,8 @@ final class StoreHealth
         $now = ($this->clock)();
         $problems = [];
         $dirs = [];
+        $windows = 0; // the request windows alone: the drain's marker and the rollover's lock, which begin with a dot, stay for good
+        $oldestWindow = 0;
         if (! is_dir($this->root)) {
             $parent = dirname($this->root);
 
@@ -83,6 +85,10 @@ final class StoreHealth
                     $files++;
                     $age = (int) ($now - (int) @filemtime($full));
                     $oldest = $oldest === null ? $age : max($oldest, $age);
+                    if ($name === 'requests' && $entry[0] !== '.') {
+                        $windows++;
+                        $oldestWindow = max($oldestWindow, $age);
+                    }
                     if (! @is_readable($full) && ! $this->owns($full)) {
                         $problems['store_foreign'] = true;
                     }
@@ -95,11 +101,10 @@ final class StoreHealth
         }
         $marker = @filemtime($this->root.'/requests/.drained');
         $markerAge = $marker === false ? null : (int) ($now - $marker);
-        $waiting = $dirs['requests']['files'] - ($marker === false ? 0 : 1);
-        if ($waiting > 0 && ($markerAge === null || $markerAge > self::MARKER_STALE_SECONDS)) {
+        if ($windows > 0 && ($markerAge === null || $markerAge > self::MARKER_STALE_SECONDS)) {
             $problems['drain_stale'] = true;
         }
-        if (($dirs['requests']['oldest_age'] ?? 0) > self::WINDOW_STUCK_SECONDS && $dirs['requests']['files'] > 1) {
+        if ($oldestWindow > self::WINDOW_STUCK_SECONDS) {
             $problems['windows_stuck'] = true;
         }
         ksort($problems);

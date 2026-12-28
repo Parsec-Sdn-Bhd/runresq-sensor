@@ -4,14 +4,14 @@ declare(strict_types=1);
 
 namespace RunResq\Sensor\Capture;
 
-use Illuminate\Http\Request;
 use RunResq\Sensor\Capture\Breadcrumbs\BreadcrumbRing;
 use RunResq\Sensor\Capture\Breadcrumbs\EnvironmentSnapshot;
+use RunResq\Sensor\Contracts\CapturedRequest;
 use RunResq\Sensor\Contracts\Counter;
 use RunResq\Sensor\Contracts\Sink;
+use RunResq\Sensor\Platform;
 use RunResq\Sensor\Scrub\Scrubber;
 use RunResq\Sensor\Wire\EventEncoder;
-use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
 /**
@@ -52,11 +52,18 @@ final class Pipeline
         private readonly ?BreadcrumbRing $ring = null,
         private readonly ?string $nodeId = null,
         private readonly ?string $fingerprintKey = null,
+        private readonly bool $reports = true,
     ) {}
 
-    public function handle(Throwable $e, ?Request $request): void
+    /** @param  object|null  $request  the framework's request ({@see Platform::request()}) */
+    public function handle(Throwable $e, ?object $request): void
     {
+        // An environment left out of RUNRESQ_REPORT_ENVIRONMENTS (when it is set) sends no error event: nothing is captured, buffered or counted.
+        if (! $this->reports) {
+            return;
+        }
         try {
+            $request = Platform::request($request);
             $raw = $this->capture->build($e, $request, $this->environment, $this->release, $this->basePath) + $this->requestPath($e, $request);
             $scrubbed = $this->scrubbed($raw, Scrubber::databaseError($e));
             $this->sink->deliver($this->encoder->event($scrubbed));
@@ -135,15 +142,15 @@ final class Pipeline
      *
      * @return array<string, int|string>
      */
-    private function requestPath(Throwable $e, ?Request $request): array
+    private function requestPath(Throwable $e, ?CapturedRequest $request): array
     {
         if ($request === null) {
             return [];
         }
-        $start = $request->server('REQUEST_TIME_FLOAT');
+        $start = $request->startedAt();
         $out = [
             'duration_ms' => is_numeric($start) ? max(0, min(3_600_000, (int) round((microtime(true) - (float) $start) * 1000))) : 0,
-            'status' => max(100, min(599, $e instanceof HttpExceptionInterface ? $e->getStatusCode() : 500)),
+            'status' => max(100, min(599, Platform::statusOf($e))),
             'peak_memory' => max(0, min(1_099_511_627_776, memory_get_peak_usage(true))),
         ];
         if ($this->nodeId !== null && preg_match('/^[A-Za-z0-9._:\/-]{1,64}$/D', $this->nodeId) === 1) {

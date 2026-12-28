@@ -5,14 +5,16 @@ declare(strict_types=1);
 namespace RunResq\Sensor\Buffer;
 
 use Closure;
-use Illuminate\Support\Facades\Log;
 use RunResq\Sensor\Contracts\Counter;
 use RunResq\Sensor\Contracts\RelayTransport;
+use RunResq\Sensor\Contracts\ReportQueue;
 use RunResq\Sensor\Contracts\Transport;
+use RunResq\Sensor\Platform;
 use RunResq\Sensor\Scrub\PiiRulesStore;
 use RunResq\Sensor\Scrub\Scrubber;
 use RunResq\Sensor\Sensor;
 use RunResq\Sensor\Transport\HttpTransport;
+use RunResq\Sensor\Transport\Result;
 use RunResq\Sensor\Wire\EventEncoder;
 use Throwable;
 
@@ -22,10 +24,11 @@ use Throwable;
  * answered, and is bounded: at most BATCH events a request (the hub's per-request cap) and a time budget a run.
  *
  * Statuses: 2xx delivers the batch except the indices the hub names as rejected (`data.errors`), which are
- * discarded and counted; 422 means the whole batch was refused (discard and count it); 413 halves the batch and a single
+ * discarded and counted; a 4xx that is not in the hub's words may be about ONE event (a web firewall): the events are then sent singly, the refused ones are set aside and tried again later, and if the first two are
+ * both refused it is the whole connection, so the sensor waits (three requests a round at most). 422 in the hub's words means the whole batch was refused (discard and count it); 413 halves the batch and a single
  * event that is too large is discarded and counted; 429, 408, 5xx and no answer keep the events and back off (honouring
- * Retry-After up to the cap); 401 and 403 keep them, raise an alarm once and probe at the backed-off cadence; 426 stops
- * sending until the sensor's version changes, with an alarm once; any other 4xx discards and counts the batch.
+ * Retry-After up to the cap); 401 and 403 keep them, raise an alarm once (when the hub itself said so) and probe at the backed-off cadence; 426 stops
+ * sending until the sensor's version changes, with an alarm once; any other answer of the hub keeps them too (only its 400, 413 and 422 give events up).
  */
 final class Flusher
 {
@@ -65,14 +68,15 @@ final class Flusher
         ?Closure $alarm = null,
         private readonly string $version = Sensor::VERSION,
         private readonly ?ClosingReport $closing = null,
-        private readonly ?ReportDrain $reports = null,
+        private readonly ?ReportQueue $reports = null,
         private readonly ?CountsReport $counts = null,
         private readonly ?PiiRulesStore $piiRules = null,
+        private readonly ?self $browser = null,
         private readonly bool $fetchesRules = true,
     ) {
         $this->clock = $clock ?? fn (): float => microtime(true);
         $this->alarm = $alarm ?? function (string $message): void {
-            Log::critical($message);
+            Platform::critical($message);
         };
     }
 
@@ -142,6 +146,8 @@ final class Flusher
                 if ($state['halted_version'] !== $this->version && ($this->clock)() >= $state['next_attempt_at']) {
                     $this->counts?->send();
                 }
+                // Part 12: the browser errors' own buffer, after everything the server reported (its own lock, schedule and backoff).
+                $this->browser?->flushIfDue($budgetSeconds);
             } catch (Throwable) {
                 // Never into the host, and never into the events' lock release below.
             }
@@ -222,7 +228,9 @@ final class Flusher
         while (! $sent || ($this->clock)() - $started + HttpTransport::TIMEOUT_SECONDS <= $budgetSeconds) {
             $entries = $this->buffer->peek($size);
             if ($entries === []) {
-                $this->closeWindow();
+                if ($this->retrySetAside($started, $budgetSeconds)) {
+                    $this->closeWindow();
+                }
 
                 return;
             }
@@ -230,7 +238,7 @@ final class Flusher
             $result = $this->transport->send((new EventEncoder)->batch($this->cleaned(array_column($entries, 'event'))));
             $ids = array_column($entries, 'id');
             $status = $result->status;
-            if ($status >= 200 && $status < 300) {
+            if ($result->taken('accepted')) {
                 $this->delivered($ids, $result->body);
                 $size = self::BATCH;
                 if ($this->deferred($result->body)) {
@@ -238,21 +246,124 @@ final class Flusher
                 }
             } elseif ($status === 413 && count($ids) > 1) {
                 $size = intdiv(count($ids), 2);
-            } elseif ($status === 422 || $status === 413 || ($status >= 400 && $status < 500 && ! in_array($status, [401, 403, 408, 426, 429], true))) {
+            } elseif ($status === 413 || $result->refusedEvents()) {
                 $this->discard($ids);
-            } elseif ($status === 426) {
-                $this->halt();
-
-                return;
-            } else {
-                if (in_array($status, [401, 403], true)) {
-                    $this->raise('unauthorized', 'RunRESQ sensor: the hub refused the API key (401/403); events are kept and retried.');
+            } elseif ($result->refusedByStranger()) {
+                if (! $this->isolate($entries, $result, $started, $budgetSeconds)) {
+                    return;
                 }
-                $this->backOff($result->retryAfter);
+            } else {
+                $this->stop($result);
 
                 return;
             }
         }
+    }
+
+    /**
+     * A stranger refused a batch. The oldest and the newest go alone first: when both are refused it is the connection, and the rest are not asked; else every other one goes alone, and only the refused are set aside.
+     *
+     * @param  list<array{id: string, event: array<string, mixed>, buffered_at: string}>  $entries
+     * @return bool whether the flush goes on
+     */
+    private function isolate(array $entries, Result $batch, float $started, int $budgetSeconds): bool
+    {
+        if (count($entries) === 1) {
+            $this->buffer->setAside(array_column($entries, 'id'));
+            $this->stop($batch);
+
+            return false;
+        }
+        $ordered = [array_shift($entries), array_pop($entries), ...$entries];
+        $passed = false;
+        $refused = [];
+        foreach ($ordered as $n => $entry) {
+            if ($n >= 2 && (! $passed || ($this->clock)() - $started + HttpTransport::TIMEOUT_SECONDS > $budgetSeconds)) {
+                break;
+            }
+            $answer = $this->alone($entry);
+            if ($answer === null) {
+                $this->buffer->setAside($refused);
+
+                return false;
+            }
+            if ($answer) {
+                $passed = true;
+            } else {
+                $refused[] = $entry['id'];
+            }
+        }
+        $this->buffer->setAside($refused);
+        if (! $passed) {
+            $this->stop($batch);
+        }
+
+        return $passed;
+    }
+
+    /**
+     * The events set aside whose pause is over, each alone, until one is refused again.
+     *
+     * @return bool false when nothing more can be sent now
+     */
+    private function retrySetAside(float $started, int $budgetSeconds): bool
+    {
+        foreach ($this->buffer->setAsideDue() as $entry) {
+            if (($this->clock)() - $started + HttpTransport::TIMEOUT_SECONDS > $budgetSeconds) {
+                break;
+            }
+            $answer = $this->alone($entry);
+            if ($answer === null) {
+                return false;
+            }
+            if (! $answer) {
+                $this->buffer->setAside([$entry['id']]);
+                break;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * One event sent alone.
+     *
+     * @param  array{id: string, event: array<string, mixed>, buffered_at: string}  $entry
+     * @return bool|null true when the hub answered for it, false when a stranger refused it, null when nothing more can be sent now
+     */
+    private function alone(array $entry): ?bool
+    {
+        $result = $this->transport->send((new EventEncoder)->batch($this->cleaned([$entry['event']])));
+        if ($result->taken('accepted')) {
+            $this->delivered([$entry['id']], $result->body);
+
+            return $this->deferred($result->body) ? null : true;
+        }
+        if ($result->status === 413 || $result->refusedEvents()) {
+            $this->discard([$entry['id']]);
+
+            return true;
+        }
+        if ($result->refusedByStranger()) {
+            return false;
+        }
+        $this->stop($result);
+
+        return null;
+    }
+
+    /** Nothing more can be sent: a 426 halts, anything else keeps the events and waits. */
+    private function stop(Result $result): void
+    {
+        if ($result->status === 426) {
+            $this->halt();
+
+            return;
+        }
+        if ($result->refusedKey()) {
+            $this->raise('unauthorized', 'RunRESQ sensor: the hub refused the API key (401/403); events are kept and retried.');
+        }
+        $this->backOff($result->retryAfter);
     }
 
     /**
@@ -341,7 +452,7 @@ final class Flusher
         if ($result->status === 426) {
             $this->halt();
         } else {
-            if (in_array($result->status, [401, 403], true)) {
+            if ($result->refusedKey()) {
                 $this->raise('unauthorized', 'RunRESQ sensor: the hub refused the API key (401/403); events are kept and retried.');
             }
             $this->backOff($result->retryAfter);

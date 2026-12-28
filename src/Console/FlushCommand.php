@@ -10,6 +10,7 @@ use RunResq\Sensor\Contracts\MetricsTransport;
 use RunResq\Sensor\Contracts\Transport;
 use RunResq\Sensor\Facts\FactsRecorder;
 use RunResq\Sensor\Metrics\MetricDrain;
+use RunResq\Sensor\Release\CommitReader;
 
 /** `runresq-sensor:flush`: the scheduler's retry (once a minute), so buffered events leave without a new error to trigger it. */
 final class FlushCommand extends Command
@@ -20,6 +21,8 @@ final class FlushCommand extends Command
 
     public function handle(Flusher $flusher): int
     {
+        // The one place the app's `.git` is read from while running (a valid setting makes it read nothing).
+        CommitReader::remember(config('runresq-sensor.release_commit'), $this->laravel->make('runresq-sensor.git-base'), $this->laravel->make('runresq-sensor.commit-memory'));
         $flusher->flushIfDue(Flusher::COMMAND_BUDGET_SECONDS);
         // Metrics leave after the events and never delay them; a transport that cannot carry them sends none.
         if ($this->laravel->make(Transport::class) instanceof MetricsTransport) {

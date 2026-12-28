@@ -19,6 +19,12 @@ final class Backoff
 
     public const JITTER = 0.2;
 
+    /** How long something a stranger refused waits before it is tried again, alone: longer the older it is, from a minute to an hour. */
+    public static function aside(float $ageSeconds): float
+    {
+        return max(60.0, min($ageSeconds, 3600.0));
+    }
+
     /** @return int the base delay in seconds before attempt number $attempt (1 is the first retry) */
     public static function base(int $attempt): int
     {

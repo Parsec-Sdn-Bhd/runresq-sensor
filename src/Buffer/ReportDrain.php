@@ -9,6 +9,7 @@ use Illuminate\Contracts\Encryption\StringEncrypter;
 use Illuminate\Support\Facades\Log;
 use RunResq\Sensor\Contracts\Counter;
 use RunResq\Sensor\Contracts\RelayTransport;
+use RunResq\Sensor\Contracts\ReportQueue;
 use RunResq\Sensor\Sensor;
 use RunResq\Sensor\Transport\HttpTransport;
 use Throwable;
@@ -19,15 +20,15 @@ use Throwable;
  *
  * Statuses, per report: 2xx delivered; 429 keeps THAT report (not before Retry-After, capped) and goes on to the next, so one reporter's bucket never holds the
  * others back; 408, 5xx, a redirect and no answer keep everything and back off (the hub is down); 401 and 403 keep it, raise an alarm once and back off; 426 stops until
- * the package's version changes; any other 4xx discards the report and counts it in `rejected_reports` (the hub will never take it). A report older than 48 hours is
+ * the package's version changes; a 4xx that is not in the hub's words keeps that report for later and goes on, and after three in a row nothing more is asked until the backoff is over; a refusal in the hub's words discards the report and counts it in `rejected_reports` (the hub will never take it). A report older than 48 hours is
  * discarded and counted in `expired_reports`. The reporter's address and the original submission time ride in the body (`reporter_address`, `submitted_at`).
  */
-final class ReportDrain
+final class ReportDrain implements ReportQueue
 {
     public const REJECTED = 'rejected_reports';
 
     /** Widget reports acknowledged and then discarded on a hub 4xx; the count {@see CountsReport} tells the hub (ClosingReport shares REJECTED, so this is its own). */
-    public const DISCARDED = 'discarded_reports';
+    public const DISCARDED = CountsReport::DISCARDED;
 
     public const EXPIRED = 'expired_reports';
 
@@ -69,6 +70,7 @@ final class ReportDrain
             $this->count(self::EXPIRED);
         }
         $started = ($this->clock)();
+        $strangers = 0; // refused in a row by something that is not the hub
         foreach ($this->buffer->peek(self::ONE_RUN) as $entry) {
             $now = ($this->clock)();
             if ($entry['retry_at'] !== null && $entry['retry_at'] > $now) {
@@ -83,7 +85,8 @@ final class ReportDrain
             }
             $result = $this->transport->submitReport($body, $entry['idempotency_key']);
             $status = $result->status;
-            if ($status >= 200 && $status < 300) {
+            if ($result->taken('reference')) {
+                $strangers = 0;
                 $this->buffer->remove($entry['id']);
                 $this->buffer->mutate(function (array &$meta): void {
                     $meta['attempt'] = 0;
@@ -102,12 +105,20 @@ final class ReportDrain
                 });
 
                 return;
-            } elseif ($status >= 400 && $status < 500 && ! in_array($status, [401, 403, 408], true)) {
+            } elseif ($status === 413 || $result->refusedByHub()) {
                 $this->buffer->remove($entry['id']);
                 $this->count(self::REJECTED);
                 $this->count(self::DISCARDED);
+            } elseif ($result->refusedByStranger()) {
+                $at = ($this->clock)();
+                $this->buffer->retryNotBefore($entry['id'], $at + Backoff::aside($at - (int) substr($entry['id'], 0, 16) / 1_000_000));
+                if (++$strangers === 3) {
+                    $this->backOff($result->retryAfter);
+
+                    return;
+                }
             } else {
-                if (in_array($status, [401, 403], true)) {
+                if ($result->refusedKey()) {
                     $this->raise('unauthorized', 'RunRESQ sensor: the hub refused the API key (401/403); widget reports are kept and retried.');
                 }
                 $this->backOff($result->retryAfter);

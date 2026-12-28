@@ -51,6 +51,10 @@ final class EventEncoder
                 $encoded[$key] = $event[$key];
             }
         }
+        // Part 12: an error a browser reported; the hub keeps it apart from server errors.
+        if (($event['browser_error'] ?? false) === true) {
+            $encoded['browser_error'] = true;
+        }
         if ($event['http_method'] !== null) {
             $encoded['request_context'] = [
                 'http_method' => $event['http_method'],

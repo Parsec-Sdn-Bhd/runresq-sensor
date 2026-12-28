@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace RunResq\Sensor\Facts;
 
 use RunResq\Sensor\Health\StoreHealth;
+use RunResq\Sensor\Metrics\MetricBatchSchema;
 use RunResq\Sensor\Metrics\RequestKeys;
 
 /**
@@ -16,15 +17,22 @@ final class FactsSchema
 {
     /** The allowlist: level => keys. A key not named here is refused. */
     public const KEYS = [
-        'document' => ['sensor_version', 'contract_version', 'payload_type', 'document_id', 'instance', 'observed_at', 'versions', 'packages', 'health', 'scheduled_jobs', 'outside_services', 'slow_queries'],
-        'versions' => ['php', 'framework', 'app'],
-        'packages' => ['name', 'version'],
+        'document' => ['sensor_version', 'contract_version', 'payload_type', 'document_id', 'instance', 'observed_at', 'versions', 'packages', 'packages_total', 'health', 'scheduled_jobs', 'outside_services', 'slow_queries', 'db_tables', 'index_hints', 'db_driver', 'environment'],
+        'versions' => ['php', 'framework', 'framework_name', 'app'],
+        'packages' => ['name', 'version', 'dev'],
         'scheduled_jobs' => ['name', 'cron', 'last_run_at', 'duration_ms', 'outcome'],
         'outside_services' => ['host', 'window_start', 'window_seconds', 'calls', 'errors', 'p95_ms'],
         'slow_queries' => ['fingerprint', 'sql', 'count', 'max_ms', 'p95_ms', 'route', 'window_start', 'window_seconds'],
+        'db_tables' => ['name', 'bytes'],
+        'index_hints' => ['kind', 'table', 'index', 'since'],
     ];
 
+    /** `versions.framework_name`: whose version `versions.framework` is. The Laravel sensor sends no name; a framework with none is Laravel. */
+    public const FRAMEWORKS = ['laravel', 'symfony', 'slim', 'codeigniter'];
+
     public const MAX_PACKAGES = InstalledPackages::MAX;
+
+    public const MAX_PACKAGES_TOTAL = 100_000;
 
     public const MAX_JOBS = 100;
 
@@ -33,6 +41,23 @@ final class FactsSchema
     public const MAX_QUERIES = 50;
 
     public const MAX_COUNT = 1_000_000_000;
+
+    /** `db_tables`: the largest tables of the host's database, on the daily document only (optional; a hub older than it refuses the key, {@see FactsDrain}). */
+    public const MAX_TABLES = 10;
+
+    public const MAX_TABLE_BYTES = 2 ** 50;
+
+    /** `index_hints`: indexes worth a look, on the daily document only (optional, its own group: a hub older than it refuses the key, {@see FactsDrain}). Names only, never a definition or a row. */
+    public const MAX_HINTS = 20;
+
+    /** `unused`: an index no query has used since `since`. `missing_fk`: a foreign key (`index` is the constraint's name) with no index leading with its columns. */
+    public const HINT_KINDS = ['unused', 'missing_fk'];
+
+    /** `db_driver`: the default connection's driver name, beside `db_tables` on the daily document (the same fallback). A name only: never a host, a database name or a credential. */
+    public const DB_DRIVERS = ['mysql', 'mariadb', 'pgsql', 'sqlite'];
+
+    /** A table name as the database spells it (optionally `schema.table`): an identifier, never free text. A name outside this is left out by the sensor. */
+    public const TABLE_NAME = '/^[A-Za-z0-9_$][A-Za-z0-9_$.-]{0,127}$/D';
 
     public const MAX_MS = 86_400_000;
 
@@ -50,8 +75,12 @@ final class FactsSchema
 
     private const IDENTIFIER = '/^[A-Za-z0-9._:\/-]{1,64}$/D';
 
-    /** @param  array<string, mixed>  $doc  @return list<string> what is wrong with it, or nothing */
-    public static function errors(array $doc): array
+    /**
+     * @param  array<string, mixed>  $doc
+     * @param  bool  $node  the hub's reading of a Node app's document (step 7 E2): no PHP version is required and package names are npm's
+     * @return list<string> what is wrong with it, or nothing
+     */
+    public static function errors(array $doc, bool $node = false): array
     {
         $e = [];
         self::closed($doc, 'document', 'document', $e);
@@ -70,6 +99,9 @@ final class FactsSchema
         if (array_key_exists('instance', $doc) && (! is_string($doc['instance']) || preg_match(self::IDENTIFIER, $doc['instance']) !== 1)) {
             $e[] = 'instance must be an identifier';
         }
+        if (array_key_exists('environment', $doc) && ! MetricBatchSchema::environment($doc['environment'])) {
+            $e[] = 'environment must be a name of 1 to 40 characters';
+        }
         if (! self::time($doc['observed_at'] ?? null)) {
             $e[] = 'observed_at must be RFC3339 UTC';
         }
@@ -79,9 +111,12 @@ final class FactsSchema
         } else {
             self::closed($versions, 'versions', 'versions', $e);
             foreach (['php', 'framework'] as $key) {
-                if (! is_string($versions[$key] ?? null) || preg_match(self::VERSION, $versions[$key]) !== 1) {
+                if ((($key === 'php' && ! $node) || array_key_exists($key, $versions)) && (! is_string($versions[$key] ?? null) || preg_match(self::VERSION, $versions[$key]) !== 1)) {
                     $e[] = "versions.{$key} invalid";
                 }
+            }
+            if (array_key_exists('framework_name', $versions) && (! array_key_exists('framework', $versions) || ! in_array($versions['framework_name'], self::FRAMEWORKS, true))) {
+                $e[] = 'versions.framework_name invalid';
             }
             if (array_key_exists('app', $versions) && (! is_string($versions['app']) || preg_match(self::VERSION, $versions['app']) !== 1)) {
                 $e[] = 'versions.app invalid';
@@ -99,11 +134,15 @@ final class FactsSchema
                         continue;
                     }
                     self::closed($row, 'packages', "packages[{$i}]", $e);
-                    if (! is_string($row['name'] ?? null) || ! is_string($row['version'] ?? null) || ! InstalledPackages::fit($row['name'], $row['version'])) {
+                    if (! is_string($row['name'] ?? null) || ! is_string($row['version'] ?? null) || ! InstalledPackages::fit($row['name'], $row['version'], $node) || (array_key_exists('dev', $row) && $row['dev'] !== true)) {
                         $e[] = "packages[{$i}] invalid";
                     }
                 }
             }
+        }
+        // How many packages the app holds before the cut at MAX_PACKAGES, so the page can say the list was cut; never less than the rows sent.
+        if (array_key_exists('packages_total', $doc) && (! is_int($doc['packages_total']) || $doc['packages_total'] < (is_array($doc['packages'] ?? null) ? count($doc['packages']) : 0) || $doc['packages_total'] > self::MAX_PACKAGES_TOTAL)) {
+            $e[] = 'packages_total invalid';
         }
         if (array_key_exists('health', $doc)) {
             $health = $doc['health'];
@@ -111,6 +150,45 @@ final class FactsSchema
             if (! is_array($codes) || ! array_is_list($codes) || count($codes) > count(StoreHealth::CODES) || count(array_unique($codes)) !== count($codes) || array_diff($codes, StoreHealth::CODES) !== []) {
                 $e[] = 'health invalid';
             }
+        }
+        if (array_key_exists('db_tables', $doc)) {
+            $rows = $doc['db_tables'];
+            if (! is_array($rows) || ! array_is_list($rows) || count($rows) > self::MAX_TABLES) {
+                $e[] = 'db_tables must be a list of at most '.self::MAX_TABLES;
+            } else {
+                foreach ($rows as $i => $row) {
+                    if (! is_array($row) || array_is_list($row)) {
+                        $e[] = "db_tables[{$i}] must be an object";
+
+                        continue;
+                    }
+                    self::closed($row, 'db_tables', "db_tables[{$i}]", $e);
+                    if (! self::tableRow($row)) {
+                        $e[] = "db_tables[{$i}] invalid";
+                    }
+                }
+            }
+        }
+        if (array_key_exists('index_hints', $doc)) {
+            $rows = $doc['index_hints'];
+            if (! is_array($rows) || ! array_is_list($rows) || count($rows) > self::MAX_HINTS) {
+                $e[] = 'index_hints must be a list of at most '.self::MAX_HINTS;
+            } else {
+                foreach ($rows as $i => $row) {
+                    if (! is_array($row) || array_is_list($row)) {
+                        $e[] = "index_hints[{$i}] must be an object";
+
+                        continue;
+                    }
+                    self::closed($row, 'index_hints', "index_hints[{$i}]", $e);
+                    if (! self::hintRow($row)) {
+                        $e[] = "index_hints[{$i}] invalid";
+                    }
+                }
+            }
+        }
+        if (array_key_exists('db_driver', $doc) && ! in_array($doc['db_driver'], self::DB_DRIVERS, true)) {
+            $e[] = 'db_driver must be one of '.implode(', ', self::DB_DRIVERS);
         }
         foreach (['scheduled_jobs' => self::MAX_JOBS, 'outside_services' => self::MAX_HOSTS, 'slow_queries' => self::MAX_QUERIES] as $list => $max) {
             $rows = $doc[$list] ?? null;
@@ -171,6 +249,24 @@ final class FactsSchema
         self::need(array_key_exists('route', $r), 'route', $e);
 
         return $e;
+    }
+
+    /** One `db_tables` row: a table name and its size in bytes. @param  array<mixed>  $r */
+    public static function tableRow(array $r): bool
+    {
+        return is_string($r['name'] ?? null) && preg_match(self::TABLE_NAME, $r['name']) === 1 && self::int($r['bytes'] ?? null, self::MAX_TABLE_BYTES);
+    }
+
+    /** One `index_hints` row: the kind, the table and index names, and (an unused index only) the date its counting began. @param  array<mixed>  $r */
+    public static function hintRow(array $r): bool
+    {
+        $kind = $r['kind'] ?? null;
+        $since = $r['since'] ?? null;
+
+        return in_array($kind, self::HINT_KINDS, true)
+            && is_string($r['table'] ?? null) && preg_match(self::TABLE_NAME, $r['table']) === 1
+            && is_string($r['index'] ?? null) && preg_match(self::TABLE_NAME, $r['index']) === 1
+            && ($kind === 'unused' ? is_string($since) && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $since) === 1 : ! array_key_exists('since', $r));
     }
 
     /** @param  array<mixed>  $value  @param  list<string>  $errors */

@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace RunResq\Sensor\Buffer;
 
-use Illuminate\Support\Str;
 use RunResq\Sensor\Contracts\Counter;
 use RunResq\Sensor\Contracts\ReportTransport;
+use RunResq\Sensor\Platform;
 use RunResq\Sensor\Transport\Result;
 use Throwable;
 
@@ -50,7 +50,7 @@ final class ClosingReport
     {
         $this->buffer->mutate(function (array &$meta): void {
             if (! is_array($meta['pending_report'] ?? null)) {
-                $meta['pending_report'] = ['report_id' => (string) Str::uuid7(), 'payload' => []];
+                $meta['pending_report'] = ['report_id' => Platform::uuid7(), 'payload' => []];
                 $meta['drained_count'] = 0;
             }
         });
@@ -92,7 +92,7 @@ final class ClosingReport
 
                 return;
             }
-            $meta['pending_report'] = ['report_id' => is_array($pending) ? $pending['report_id'] : (string) Str::uuid7(), 'payload' => $payload];
+            $meta['pending_report'] = ['report_id' => is_array($pending) ? $pending['report_id'] : Platform::uuid7(), 'payload' => $payload];
             $meta['drained_count'] = 0;
             $meta['dropped_count'] = 0;
             $meta['window_start'] = null;
@@ -108,12 +108,12 @@ final class ClosingReport
         } catch (Throwable) {
             return new Result(0);
         }
-        if ($result->status >= 200 && $result->status < 300) {
+        if ($result->taken('reportId')) {
             $this->buffer->clearPendingReport();
 
             return null;
         }
-        if ($result->status === 422 || ($result->status >= 400 && $result->status < 500 && ! in_array($result->status, [401, 403, 408, 426, 429], true))) {
+        if ($result->refusedByHub()) {
             $this->buffer->clearPendingReport();
             $this->count();
 

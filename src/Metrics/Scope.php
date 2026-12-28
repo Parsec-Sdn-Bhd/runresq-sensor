@@ -23,4 +23,12 @@ final class Scope
 
         return in_array($h, ['', 'localhost', '127.0.0.1', '::1'], true) || str_starts_with($h, '/') ? 'co_located' : 'remote';
     }
+
+    /** A short key for this server's copy of the app: the same formula as the kept commit's file name (server, then the real base path), so every per-server file agrees on what "this server" is. */
+    public static function serverKey(string $server, string $basePath): string
+    {
+        $real = @realpath($basePath);
+
+        return substr(sha1($server."\0".($real === false ? $basePath : $real)), 0, 16);
+    }
 }

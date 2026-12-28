@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace RunResq\Sensor\Transport;
 
-use Illuminate\Support\Facades\Http;
 use RunResq\Sensor\Contracts\AttachmentRelayTransport;
 use RunResq\Sensor\Contracts\FactsTransport;
 use RunResq\Sensor\Contracts\HandshakeTransport;
@@ -12,6 +11,7 @@ use RunResq\Sensor\Contracts\MetricsTransport;
 use RunResq\Sensor\Contracts\RelayTransport;
 use RunResq\Sensor\Contracts\ReportTransport;
 use RunResq\Sensor\Contracts\Transport;
+use RunResq\Sensor\Platform;
 use Throwable;
 
 /**
@@ -115,13 +115,8 @@ final class HttpTransport implements AttachmentRelayTransport, FactsTransport, H
         $result = null;
         foreach ($this->majors?->order() ?? [$this->contractMajor] as $major) {
             try {
-                $response = Http::withToken($this->apiKey)->withHeaders(['Idempotency-Key' => $idempotencyKey])->acceptJson()
-                    ->connectTimeout(self::CONNECT_TIMEOUT_SECONDS)->timeout(self::UPLOAD_TIMEOUT_SECONDS)->withoutRedirecting()
-                    ->attach('files', $bytes, $filename)
-                    ->post(rtrim($this->endpoint, '/').'/ingest/v'.$major.'/tickets', ['report' => json_encode($report, JSON_THROW_ON_ERROR)]);
-                $retryAfter = $response->header('Retry-After');
-                $body = $response->json();
-                $result = new Result($response->status(), is_numeric($retryAfter) ? max(0, (int) $retryAfter) : null, is_array($body) ? $body : null);
+                $result = Platform::http()->upload(rtrim($this->endpoint, '/').'/ingest/v'.$major.'/tickets', $this->apiKey, ['Idempotency-Key' => $idempotencyKey],
+                    ['report' => json_encode($report, JSON_THROW_ON_ERROR)], $filename, $bytes, self::CONNECT_TIMEOUT_SECONDS, self::UPLOAD_TIMEOUT_SECONDS);
             } catch (Throwable) {
                 return new Result(0);
             }
@@ -191,19 +186,9 @@ final class HttpTransport implements AttachmentRelayTransport, FactsTransport, H
             return new Result(0);
         }
         try {
-            $pending = Http::withToken($this->apiKey)->withHeaders($headers)->acceptJson()->asJson()
-                ->connectTimeout(self::CONNECT_TIMEOUT_SECONDS)->timeout(self::TIMEOUT_SECONDS)
-                ->withoutRedirecting(); // the key is sent to the configured host and nowhere else
             $url = rtrim($this->endpoint, '/').'/ingest/v'.$major.'/'.$route;
-            $response = $method === 'GET' ? $pending->get($url) : $pending->post($url, $body ?? []);
-            $retryAfter = $response->header('Retry-After');
-            $body = $response->json();
 
-            return new Result(
-                $response->status(),
-                is_numeric($retryAfter) ? max(0, (int) $retryAfter) : null,
-                is_array($body) ? $body : null,
-            );
+            return Platform::http()->request($method, $url, $this->apiKey, $headers, $body, self::CONNECT_TIMEOUT_SECONDS, self::TIMEOUT_SECONDS);
         } catch (Throwable) {
             return new Result(0);
         }

@@ -10,6 +10,8 @@ use Illuminate\Support\Str;
 use RunResq\Sensor\Contracts\HandshakeTransport;
 use RunResq\Sensor\Contracts\Transport;
 use RunResq\Sensor\Health\StoreHealth;
+use RunResq\Sensor\Metrics\ExtraDatabases;
+use RunResq\Sensor\Release\CommitReader;
 use RunResq\Sensor\Sensor;
 use RunResq\Sensor\Transport\AppAddress;
 use RunResq\Sensor\Transport\Result;
@@ -57,10 +59,38 @@ final class VerifyCommand extends Command
             }
             $this->info('Test event accepted. Open the onboarding Verify step in the console.');
             $this->warnIfSchedulerIsIdle($health);
+            $this->reportCommit();
+            $this->reportExtraDatabases();
 
             return self::SUCCESS;
         } catch (Throwable) {
             return $this->failed('The verification could not finish.');
+        }
+    }
+
+    /** Which commit the hub will be told (always printed when one is known, with the reminder to set it on every deploy), and a warning when the setting and the app's own `.git` disagree (the setting wins). */
+    private function reportCommit(): void
+    {
+        $setting = config('runresq-sensor.release_commit');
+        $commit = CommitReader::resolve($setting, $this->laravel->make('runresq-sensor.git-base'));
+        if ($commit['source'] === 'setting' && $commit['git'] !== null && $commit['git'] !== $commit['setting']) {
+            $this->warn('Warning: RUNRESQ_RELEASE_COMMIT ('.$commit['setting'].') is not the commit in this app\'s .git ('.$commit['git'].'). The setting is used; update it from your deploy, or unset it to use .git.');
+        } elseif ($commit['source'] === 'git' && is_string($setting) && $setting !== '') {
+            $this->warn('Warning: RUNRESQ_RELEASE_COMMIT is not a full 40-character lowercase commit id, so the commit in .git ('.$commit['git'].') is used.');
+        } elseif ($commit['source'] === null) {
+            $this->warn('Warning: no commit is known for this server: set RUNRESQ_RELEASE_COMMIT from your deploy (the app has no readable .git). Without it a fix that starts from what is live cannot find its starting point.');
+        }
+        if ($commit['commit'] !== null) {
+            $this->line('Commit reported to the hub: '.substr($commit['commit'], 0, 12).' (from '.($commit['source'] === 'setting' ? 'RUNRESQ_RELEASE_COMMIT' : 'the app\'s .git').'). If you set RUNRESQ_RELEASE_COMMIT, update it on every deploy: a deploy that leaves it unchanged is never seen by the hub.');
+        }
+    }
+
+    /** Extra database connections are read in a child process; where none can be started they are not read, and this says so. */
+    private function reportExtraDatabases(): void
+    {
+        $named = ExtraDatabases::names(config('runresq-sensor.metrics.db_connections'), $this->laravel['config']);
+        if ($named !== [] && ! ExtraDatabases::available($this->laravel->basePath())) {
+            $this->warn('Warning: RUNRESQ_METRICS_DB_CONNECTIONS names '.implode(', ', $named).', but this server cannot read them here (proc_open is disabled, artisan is missing, no PHP program was found, or this is Windows), so those databases are not read.');
         }
     }
 
@@ -97,7 +127,7 @@ final class VerifyCommand extends Command
         return match (true) {
             $r->status >= 200 && $r->status < 300 => null,
             $r->status === 0 => "The hub could not be reached for the {$step} (check RUNRESQ_ENDPOINT and the network).",
-            $r->status === 401, $r->status === 403 => "The hub did not accept the API key for the {$step} (check RUNRESQ_API_KEY).",
+            $r->refusedKey() => "The hub did not accept the API key for the {$step} (check RUNRESQ_API_KEY).",
             $r->status === 422 => "The hub refused the {$step}; update the sensor.",
             $r->status === 404 => 'The hub has no such address: check RUNRESQ_ENDPOINT is your tenant\'s address.',
             $r->status === 426 => "The hub does not support this sensor's contract version (RUNRESQ_CONTRACT); update the sensor.",

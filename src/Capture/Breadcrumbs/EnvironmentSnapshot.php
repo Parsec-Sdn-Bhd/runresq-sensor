@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace RunResq\Sensor\Capture\Breadcrumbs;
 
-use Illuminate\Foundation\Application;
+use RunResq\Sensor\Platform;
 
 /** five closed facts about the runtime, built once per process. No config value, environment variable, path or host name. */
 final class EnvironmentSnapshot
@@ -19,7 +19,7 @@ final class EnvironmentSnapshot
     {
         return self::$built ??= [
             'php' => self::clean(PHP_VERSION),
-            'framework' => self::clean(Application::VERSION),
+            'framework' => self::clean(Platform::frameworkVersion()),
             'sapi' => self::clean(PHP_SAPI),
             'os' => self::clean(PHP_OS_FAMILY),
             'memory_limit' => self::clean((string) ini_get('memory_limit')),

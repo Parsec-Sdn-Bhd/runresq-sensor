@@ -1,0 +1,8 @@
+# The sensor supports PHP 8.2 (composer.json): analyse it AS 8.2 so nothing newer slips in. Run from the repo root:
+#   ./vendor/bin/phpstan analyse -c packages/sensor/phpstan.neon --memory-limit=2G --no-progress
+parameters:
+    level: 5
+    phpVersion: 80200
+    paths:
+        - src
+        - tests

@@ -166,6 +166,10 @@ final class PiiRule
      */
     public static function guarded(callable $work): mixed
     {
+        // Some hosts switch `ini_set` off: the rules still run, under PHP's own limits.
+        if (! function_exists('ini_set')) {
+            return $work();
+        }
         $jit = ini_get('pcre.jit');
         $limit = ini_get('pcre.backtrack_limit');
         ini_set('pcre.jit', '0');

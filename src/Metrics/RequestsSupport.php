@@ -11,7 +11,8 @@ use Throwable;
 /**
  * Whether the hub takes the metrics body's `requests` key, learned from its refusal (this package has no handshake call; the contract has no discovery, as for {@see ContractMajors}):
  * a hub that refuses a batch carrying `requests` with a 4xx other than 429 and 426 is remembered as not taking it for {@see self::REPROBE_SECONDS}, and no `requests` batch is minted meanwhile; after that ONE batch probes
- * again. Hub first is the deployment order, so a refusal is rare; it costs one request batch an hour, never a sample (a `requests` batch carries none).
+ * again. Hub first is the deployment order, so a refusal is rare; it costs one request batch an hour, never a sample (a `requests` batch carries none). The same memory, each in its own file, guards the gated
+ * database metrics ({@see MetricCatalog::GATED}) and the facts document's `db_tables`.
  */
 final class RequestsSupport
 {

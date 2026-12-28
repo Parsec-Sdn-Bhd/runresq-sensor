@@ -191,6 +191,11 @@ class Scrubber
         // The bindings of a Laravel QueryException message: Laravel interpolates them UNQUOTED, so a value cannot be told from SQL and the tail goes, from the first keyword that takes values to the clause's closing
         // bracket. The SQL's shape before it stays. Linear: one lazy run per `SQL:`, and the tail always ends at the line's end.
         '/\bSQL:[^\n]*?\s(?:values|set|where|having|in|like|between)\b\K[^\n]*?(?=\)\s*$|$)/im',
+        // What a database says it was given: `Duplicate entry 'x' for key`, `invalid input syntax for type integer: "x"`, `Incorrect date value: 'x' for column`, `value "1" is out of range`.
+        '/\bDuplicate entry \K\'(?:[^\n]{0,400}\'(?= for key\b)|[^\n]*+)/',
+        '/\bIncorrect [a-z]{1,20} value: \K\'(?:[^\n]{0,400}\'(?= for column\b)|[^\n]*+)/',
+        '/\binvalid input (?:syntax for(?: type)?|value for enum)[\w ]{0,40}: \K"(?:[^"\n]|"(?=[A-Za-z]))*+"/',
+        '/\bvalue \K"[0-9.+\-]{1,64}"(?= is out of range\b)/',
         // A URL's userinfo (`user:pass@` or a bare token before the `@`).
         '~(?<=://)[^\s/@]++(?=@)~',
         // A PostgreSQL constraint detail names the offending value: `Key (email)=(a@b.c) already exists.`

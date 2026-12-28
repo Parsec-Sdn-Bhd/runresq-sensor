@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 namespace RunResq\Sensor\Buffer;
 
-use Illuminate\Support\Str;
 use RunResq\Sensor\Capture\Pipeline;
 use RunResq\Sensor\Contracts\Counter;
 use RunResq\Sensor\Contracts\ReportTransport;
-use RunResq\Sensor\Widget\RelayController;
+use RunResq\Sensor\Platform;
 use Throwable;
 
 /**
@@ -25,10 +24,15 @@ final class CountsReport
 {
     public const REFUSED = 'counts_reports_refused';
 
+    /** The relay's and the report drain's counters, named here so this class needs neither. */
+    public const CAPTURE_FAILED = 'capture_failed_reports';
+
+    public const DISCARDED = 'discarded_reports';
+
     /** counter name => the wire field */
     public const FIELDS = [
-        RelayController::CAPTURE_FAILED => 'capture_failed_count',
-        ReportDrain::DISCARDED => 'rejected_count',
+        self::CAPTURE_FAILED => 'capture_failed_count',
+        self::DISCARDED => 'rejected_count',
         Pipeline::DROPPED => 'undelivered_count', // events the sensor could not deliver
         Pipeline::REDACTED => 'redacted_count', // values redacted whole because scrubbing them failed
     ];
@@ -50,9 +54,9 @@ final class CountsReport
                 return;
             }
             $result = $this->transport->report(['report_id' => $report['report_id']] + $report['payload']);
-            if ($result->status >= 200 && $result->status < 300) {
+            if ($result->taken('reportId')) {
                 $this->write(fn (array &$state) => $state['pending'] = null);
-            } elseif ($result->status >= 400 && $result->status < 500 && ! in_array($result->status, [401, 403, 408, 426, 429], true)) {
+            } elseif ($result->refusedByHub()) {
                 $this->write(fn (array &$state) => $state['pending'] = null);
                 $this->counter->increment(self::REFUSED);
             }
@@ -82,7 +86,7 @@ final class CountsReport
                 }
             }
             if ($payload !== []) {
-                $report = $state['pending'] = ['report_id' => (string) Str::uuid7(), 'payload' => $payload];
+                $report = $state['pending'] = ['report_id' => Platform::uuid7(), 'payload' => $payload];
             }
         });
 

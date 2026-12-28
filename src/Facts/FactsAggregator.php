@@ -7,6 +7,7 @@ namespace RunResq\Sensor\Facts;
 use Closure;
 use RunResq\Sensor\Health\StoreHealth;
 use RunResq\Sensor\Metrics\MetricBatch;
+use RunResq\Sensor\Platform;
 use RunResq\Sensor\Sensor;
 use Throwable;
 
@@ -36,6 +37,16 @@ final class FactsAggregator
         private readonly ?Closure $packages = null,
         /** @var (Closure(): list<string>)|null the sensor's own store-health problem codes; null = not reported */
         private readonly ?Closure $health = null,
+        /** @var (Closure(): (list<array{name: string, bytes: int}>|null))|null the database's largest tables, on the daily document only; null (or a null answer) = not sent */
+        private readonly ?Closure $tables = null,
+        /** @var (Closure(): ?string)|null the database driver's name, sent with the daily document even when the table list failed; null = it rides with the tables only */
+        private readonly ?Closure $driver = null,
+        /** The environment name every document carries (G8), so the hub keeps production's facts apart from staging's; null = not sent */
+        private readonly ?string $environment = null,
+        /** @var (Closure(): int)|null how many packages the app holds before the cut, sent as `packages_total` beside the list; null = not sent */
+        private readonly ?Closure $packagesTotal = null,
+        /** @var (Closure(): (list<array{kind: string, table: string, index: string, since?: string}>|null))|null the indexes worth a look, on the daily document only; null (or a null answer) = not sent; an empty list says "looked, none" */
+        private readonly ?Closure $indexHints = null,
     ) {
         $this->clock = $clock ?? fn (): float => microtime(true);
     }
@@ -154,10 +165,30 @@ final class FactsAggregator
         if ($this->instance !== null) {
             $doc['instance'] = $this->instance;
         }
+        if ($this->environment !== null) {
+            $doc['environment'] = $this->environment;
+        }
         $doc['observed_at'] = MetricBatch::rfc($now);
         $doc['versions'] = ($this->versions)();
         if ($heartbeatDue && $this->packages !== null) {
             $doc['packages'] = ($this->packages)(); // the list rides on the daily document only
+            if ($this->packagesTotal !== null) {
+                $doc['packages_total'] = max(count($doc['packages']), ($this->packagesTotal)());
+            }
+        }
+        $tables = $heartbeatDue && $this->tables !== null ? ($this->tables)() : null;
+        if ($tables !== null) {
+            $doc['db_tables'] = $tables; // so do the largest tables
+        }
+        $hints = $heartbeatDue && $this->indexHints !== null ? ($this->indexHints)() : null;
+        if ($hints !== null) {
+            $doc['index_hints'] = $hints; // and the index hints: their own group, refused and left out on its own
+        }
+        if ($heartbeatDue && $this->tables !== null) {
+            $driver = $this->driver !== null ? ($this->driver)() : ($tables !== null ? Platform::databaseDriver() : null);
+            if ($driver !== null) {
+                $doc['db_driver'] = $driver; // and the driver's name, even when the table list failed
+            }
         }
         $doc['scheduled_jobs'] = $this->jobRows($jobs);
         $doc['outside_services'] = $this->hostRows($this->collapse($hosts), $startText);

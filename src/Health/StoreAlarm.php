@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace RunResq\Sensor\Health;
 
-use Illuminate\Support\Facades\Log;
+use RunResq\Sensor\Platform;
 use Throwable;
 
 /**
@@ -36,7 +36,7 @@ final class StoreAlarm
                 }
                 self::$said = ! $cli || self::$said;
             }
-            Log::warning('RunRESQ sensor: its disk store cannot be used by this user ('.implode(', ', array_filter($codes, fn (string $c): bool => preg_match('/^[a-z_]{1,32}$/D', $c) === 1)).'). Run `php artisan runresq-sensor:doctor`.');
+            Platform::warning('RunRESQ sensor: its disk store cannot be used by this user ('.implode(', ', array_filter($codes, fn (string $c): bool => preg_match('/^[a-z_]{1,32}$/D', $c) === 1)).').'.Platform::doctorHint());
 
             return true;
         } catch (Throwable) {

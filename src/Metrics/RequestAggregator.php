@@ -37,11 +37,46 @@ final class RequestAggregator
         private readonly ?string $instance,
         private readonly ?string $host,
         ?Closure $clock = null,
+        /** @var array<string, mixed> the batch's step 2 keys ({@see MetricBatch::build()}) */
+        private readonly array $identity = [],
     ) {
         $this->clock = $clock ?? fn (): float => microtime(true);
     }
 
+    /**
+     * One process at a time on a request folder: servers that share storage no longer share the scheduler's lock, and a second drain would read the `.draining` file the first is still working on and offer
+     * it again under a new batch id. The lock is a non-blocking `flock` on a file beside the folder: whoever does not get it skips until the next minute and loses nothing, a crash frees it (the operating system
+     * drops the lock with the process), a `.draining` left by a killed process is still sent once by the next run, and a folder that cannot lock at all is drained as before.
+     */
     public function drain(): void
+    {
+        $lock = null;
+        try {
+            $dir = $this->recorder->dir();
+            if (is_dir($dir) && ($handle = @fopen($dir.'.lock', 'c')) !== false) {
+                $wouldBlock = 0;
+                if (@flock($handle, LOCK_EX | LOCK_NB, $wouldBlock)) {
+                    $lock = $handle;
+                } elseif ($wouldBlock === 1) {
+                    fclose($handle);
+
+                    return;
+                } else {
+                    fclose($handle); // this folder cannot lock: as before
+                }
+            }
+            $this->drainLocked();
+        } catch (Throwable) {
+            // Never into the host.
+        } finally {
+            if (is_resource($lock)) {
+                @flock($lock, LOCK_UN);
+                fclose($lock);
+            }
+        }
+    }
+
+    private function drainLocked(): void
     {
         try {
             $now = ($this->clock)();
@@ -140,7 +175,7 @@ final class RequestAggregator
     private function offer(array $entries): void
     {
         $taken = $this->metrics->take();
-        $batch = MetricBatch::build([], $this->instance, $taken, MetricBatch::rfc(($this->clock)()), $entries);
+        $batch = MetricBatch::build([], $this->instance, $taken, MetricBatch::rfc(($this->clock)()), $entries, $this->identity);
         if (MetricBatchSchema::errors($batch) !== []) {
             $this->metrics->restore($taken);
 

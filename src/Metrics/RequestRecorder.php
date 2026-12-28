@@ -42,7 +42,12 @@ final class RequestRecorder
     /** @var Closure(): float */
     private readonly Closure $clock;
 
-    public function __construct(private readonly string $dir, private readonly Counter $counter, ?Closure $clock = null)
+    /** How often, and how long apart, a request looks again while another begins the window: some 5 to 8 ms in all (a sleep takes longer than asked), then its line is dropped. */
+    private const ROLLOVER_TRIES = 20;
+
+    private const ROLLOVER_PAUSE_MICROSECONDS = 250;
+
+    public function __construct(private readonly string $dir, private readonly Counter $counter, ?Closure $clock = null, private readonly int $maxFileBytes = self::MAX_FILE_BYTES)
     {
         $this->clock = $clock ?? fn (): float => microtime(true);
     }
@@ -68,7 +73,11 @@ final class RequestRecorder
         if (! is_dir($this->dir) && ! @mkdir($this->dir, 0775, true) && ! is_dir($this->dir)) {
             return;
         }
-        @touch($this->dir.'/'.self::MARKER, (int) $at);
+        $marker = $this->dir.'/'.self::MARKER;
+        // Only a file's owner may set its time: a marker that a deploy gave to another user is replaced by our own.
+        if (! @touch($marker, (int) $at) && @unlink($marker)) {
+            @touch($marker, (int) $at);
+        }
     }
 
     /** @return bool whether the line was appended */
@@ -90,7 +99,7 @@ final class RequestRecorder
         $stat = @stat($file);
         $line = $route."\t".$class."\t".RequestBuckets::indexOf($durationMs)."\n";
         if ($stat !== false && $stat['mtime'] >= $start) {
-            if ($stat['size'] >= self::MAX_FILE_BYTES) {
+            if ($stat['size'] >= $this->maxFileBytes) {
                 $this->counter->increment(self::DROPPED);
 
                 return false;
@@ -106,37 +115,56 @@ final class RequestRecorder
 
             return false;
         }
-        if (! $this->beginWindow($file, $start, $line)) {
-            StoreAlarm::writeFailed($this->dir); // the one fixed line an hour, never a request's problem
+        $begun = $this->beginWindow($file, $start, $line);
+        if ($begun === null) {
+            $this->counter->increment(self::DROPPED);
 
             return false;
         }
+        if (! $begun) {
+            StoreAlarm::writeFailed($this->dir); // the one fixed line an hour, never a request's problem
+        }
 
-        return true;
+        return $begun;
     }
 
     /**
      * W7-5 PK-10: requests that all find the slot stale used to truncate it one after another, each wiping the lines of the one before. The rollover (and only the rollover) takes an
      * exclusive lock and looks again: if another request has already begun this window the line is appended to it; otherwise the new window is written whole to a side file and renamed over
      * the slot, so an appender never sees a truncated file with its header not yet written.
+     *
+     * A request never WAITS for that lock (a holder that hangs would hang every request): it tries without blocking, looks a few times whether the window has been begun, and then gives the line up.
+     *
+     * @return bool|null null = the lock stayed held, the line is dropped
      */
-    private function beginWindow(string $file, int $start, string $line): bool
+    private function beginWindow(string $file, int $start, string $line): ?bool
     {
         $lock = @fopen($this->dir.'/.rollover.lock', 'c');
-        if ($lock === false || ! flock($lock, LOCK_EX)) {
-            return false;
-        }
         try {
-            clearstatcache(true, $file);
-            $stat = @stat($file);
-            if ($stat !== false && $stat['mtime'] >= $start) {
-                return @file_put_contents($file, $line, FILE_APPEND) !== false;
+            for ($try = 0; ; $try++) {
+                $wouldBlock = 0;
+                // A folder that cannot lock goes on without one: a collision may cost a line there, never every line.
+                $mine = $lock === false || flock($lock, LOCK_EX | LOCK_NB, $wouldBlock) || $wouldBlock !== 1;
+                clearstatcache(true, $file);
+                $stat = @stat($file);
+                if ($stat !== false && $stat['mtime'] >= $start) {
+                    return @file_put_contents($file, $line, FILE_APPEND) !== false;
+                }
+                if ($mine) {
+                    break;
+                }
+                if ($try >= self::ROLLOVER_TRIES) {
+                    return null;
+                }
+                usleep(self::ROLLOVER_PAUSE_MICROSECONDS);
             }
             $tmp = $file.'.new';
 
             return @file_put_contents($tmp, "#{$start}\n".$line) !== false && @rename($tmp, $file);
         } finally {
-            fclose($lock);
+            if ($lock !== false) {
+                fclose($lock);
+            }
         }
     }
 }

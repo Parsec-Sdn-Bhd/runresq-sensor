@@ -35,6 +35,11 @@ final class FactsRecorder
 
     public const KINDS = ['q', 'h', 'j'];
 
+    /** A rollover another process holds is waited for this many times this long (about 5 ms), never longer. */
+    private const ROLLOVER_TRIES = 20;
+
+    private const ROLLOVER_PAUSE_MICROSECONDS = 250;
+
     /** @var Closure(): float */
     private readonly Closure $clock;
 
@@ -58,7 +63,11 @@ final class FactsRecorder
         if (! is_dir($this->dir) && ! @mkdir($this->dir, 0775, true) && ! is_dir($this->dir)) {
             return;
         }
-        @touch($this->dir.'/'.self::MARKER, (int) $at);
+        $marker = $this->dir.'/'.self::MARKER;
+        // Only a file's owner may set its time: a marker that a deploy gave to another user is replaced by our own.
+        if (! @touch($marker, (int) $at) && @unlink($marker)) {
+            @touch($marker, (int) $at);
+        }
     }
 
     /** Facts are off: nothing of theirs stays on the client's disk (window files, the marker, the pending document and the support memory). */
@@ -111,15 +120,59 @@ final class FactsRecorder
 
                 return false;
             }
-            if (@file_put_contents($file, "#{$start}\n".$line) === false) {
-                StoreAlarm::writeFailed($this->dir);
+            $begun = $this->beginWindow($file, $start, $line);
+            if ($begun === null) {
+                $this->counter->increment(self::DROPPED);
 
                 return false;
             }
+            if (! $begun) {
+                StoreAlarm::writeFailed($this->dir);
+            }
 
-            return true;
+            return $begun;
         } catch (Throwable) {
             return false;
+        }
+    }
+
+    /**
+     * Processes that all met no file of this window used to write it one after another, each wiping the lines of the one before. As in the request recorder: only this step takes the lock and looks
+     * again; a window already begun is appended to, a new one is written whole beside the slot and renamed over it. A request never waits on a holder: it tries, looks a few times, and gives the line up.
+     *
+     * @return bool|null null = the lock stayed held, the line is dropped
+     */
+    private function beginWindow(string $file, int $start, string $line): ?bool
+    {
+        // flock() takes a read handle too: a lock file another user (the scheduler's) made still locks.
+        $lock = @fopen($this->dir.'/.rollover.lock', 'c') ?: @fopen($this->dir.'/.rollover.lock', 'r');
+        $header = "#{$start}\n";
+        try {
+            for ($try = 0; ; $try++) {
+                $wouldBlock = 0;
+                // A folder that cannot lock (some network disks) goes on without: a collision may lose lines there, as it always did, but not every line.
+                $mine = $lock === false || flock($lock, LOCK_EX | LOCK_NB, $wouldBlock) || $wouldBlock !== 1;
+                clearstatcache(true, $file);
+                $stat = @stat($file);
+                // The header too: the file's time comes from a coarser clock and can be dated just before the window it was begun in.
+                if ($stat !== false && ($stat['mtime'] >= $start || @file_get_contents($file, false, null, 0, strlen($header)) === $header)) {
+                    return @file_put_contents($file, $line, FILE_APPEND) !== false;
+                }
+                if ($mine) {
+                    break;
+                }
+                if ($try >= self::ROLLOVER_TRIES) {
+                    return null;
+                }
+                usleep(self::ROLLOVER_PAUSE_MICROSECONDS);
+            }
+            $tmp = $file.'.new';
+
+            return @file_put_contents($tmp, $header.$line) !== false && @rename($tmp, $file);
+        } finally {
+            if ($lock !== false) {
+                fclose($lock);
+            }
         }
     }
 }

@@ -57,7 +57,7 @@ final class RingBuffer
                 return false;
             }
             $now = ($this->clock)();
-            $name = sprintf('%016d%07d%s', (int) ($now * 1_000_000), (int) getmypid(), bin2hex(random_bytes(3)));
+            $name = sprintf('%016d%07d%s', (int) ($now * 1_000_000), (int) (function_exists('getmypid') ? getmypid() : 0), bin2hex(random_bytes(3)));
             $json = json_encode(['event' => $event, 'buffered_at' => self::rfc($now)], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
             $tmp = "{$this->dir}/tmp/{$name}.tmp";
             if (@file_put_contents($tmp, $json) !== strlen($json) || ! @rename($tmp, "{$this->dir}/events/{$name}.json")) {
@@ -82,15 +82,57 @@ final class RingBuffer
     }
 
     /**
-     * The oldest events first, up to $max, each with the id `acknowledge()` takes.
+     * The oldest events first, up to $max, each with the id `acknowledge()` takes. One that was set aside is not among them.
      *
      * @return list<array{id: string, event: array<string, mixed>, buffered_at: string}>
      */
     public function peek(int $max): array
     {
+        $names = array_values(array_diff($this->names(), array_keys($this->state()['aside'])));
+
+        return $this->entries(array_slice($names, 0, max(0, $max)));
+    }
+
+    /**
+     * The events set aside whose pause is over, oldest first; each is sent alone.
+     *
+     * @return list<array{id: string, event: array<string, mixed>, buffered_at: string}>
+     */
+    public function setAsideDue(): array
+    {
+        $now = ($this->clock)();
+        $due = array_keys(array_filter($this->state()['aside'], fn (float $until): bool => $until <= $now));
+
+        return $this->entries(array_values(array_intersect($this->names(), $due)));
+    }
+
+    /**
+     * Keeps events out of the batches: something on the way refused them. Each is tried again later ({@see Backoff::aside()}), until it is too old like any other.
+     *
+     * @param  list<string>  $ids
+     */
+    public function setAside(array $ids): void
+    {
+        if ($ids === []) {
+            return;
+        }
+        $now = ($this->clock)();
+        $this->mutate(function (array &$meta) use ($ids, $now): void {
+            foreach ($ids as $id) {
+                $meta['aside'][$id] = $now + Backoff::aside($now - self::pushedAt($id));
+            }
+        });
+    }
+
+    /**
+     * @param  list<string>  $names
+     * @return list<array{id: string, event: array<string, mixed>, buffered_at: string}>
+     */
+    private function entries(array $names): array
+    {
         $entries = [];
         $corrupt = [];
-        foreach (array_slice($this->names(), 0, max(0, $max)) as $name) {
+        foreach ($names as $name) {
             $decoded = json_decode(self::read("{$this->dir}/events/{$name}.json"), true);
             if (is_array($decoded) && is_array($decoded['event'] ?? null) && is_string($decoded['buffered_at'] ?? null)) {
                 $entries[] = ['id' => $name, 'event' => $decoded['event'], 'buffered_at' => $decoded['buffered_at']];
@@ -164,6 +206,7 @@ final class RingBuffer
             $this->evict($name, $meta);
         }
         $meta['enforced_at'] = $now;
+        $meta['aside'] = array_intersect_key($meta['aside'], array_flip($this->names()));
         foreach (glob("{$this->dir}/tmp/*.tmp") ?: [] as $stale) {
             if ($now - (int) @filemtime($stale) > self::STALE_TMP_SECONDS) {
                 @unlink($stale);
@@ -243,7 +286,7 @@ final class RingBuffer
     /**
      * The send schedule and the alarms already raised, read without a lock.
      *
-     * @return array{dropped_count: int, window_start: ?string, window_end: ?string, attempt: int, next_attempt_at: float, halted_version: ?string, drained_count: int, pending_report: mixed, enforced_at: float, alarms: list<string>}
+     * @return array{dropped_count: int, window_start: ?string, window_end: ?string, attempt: int, next_attempt_at: float, halted_version: ?string, drained_count: int, pending_report: mixed, enforced_at: float, alarms: list<string>, aside: array<string, float>}
      */
     public function state(): array
     {
@@ -345,6 +388,7 @@ final class RingBuffer
             'pending_report' => $meta['pending_report'] ?? null,
             'enforced_at' => (float) ($meta['enforced_at'] ?? 0.0),
             'alarms' => array_values(array_filter((array) ($meta['alarms'] ?? []), 'is_string')),
+            'aside' => array_map(floatval(...), (array) ($meta['aside'] ?? [])),
         ];
     }
 

@@ -6,6 +6,7 @@ namespace RunResq\Sensor\Metrics;
 
 use Closure;
 use RunResq\Sensor\Buffer\RingBuffer;
+use RunResq\Sensor\Business\BusinessReporter;
 use RunResq\Sensor\Contracts\Counter;
 use Throwable;
 
@@ -43,13 +44,84 @@ final class Sampler
         private readonly Closure $dbScope,
         ?Closure $clock = null,
         private readonly int $budgetSeconds = self::BUDGET_SECONDS,
+        /** @var array<string, mixed> the batch's step 2 keys ({@see MetricBatch::build()}) */
+        private readonly array $identity = [],
+        private readonly ?ExtraDatabases $extras = null,
+        private readonly ?BusinessReporter $business = null,
+        /** @var Closure(): (list<array<string, mixed>>|null)|null the data checks block of the next main batch (null when there is nothing to say) */
+        private readonly ?Closure $checks = null,
+        /** @var Closure(list<array<string, mixed>>): void|null called with the checks block once a batch that carries it is queued: the runs in it are then sent */
+        private readonly ?Closure $checksSent = null,
     ) {
         $this->clock = $clock ?? fn (): float => microtime(true);
     }
 
     public function sample(): void
     {
+        $this->sampleMain();
+        $this->sampleExtras();
+    }
+
+    /** The extra database connections, last and in a batch of their own, after the main batch is saved: an unreachable one can delay only itself. */
+    private function sampleExtras(): void
+    {
+        if ($this->extras === null) {
+            return;
+        }
+        try {
+            if (! $this->extras->any()) {
+                return;
+            }
+            $at = MetricBatch::rfc(($this->clock)());
+            $samples = [];
+            foreach ($this->extras->collect() as [$metric, $subject, $value, $scope]) {
+                if (MetricCatalog::has($metric)) {
+                    $samples[] = ['metric' => $metric, 'subject' => $subject, 'scope' => $scope, 'value' => $value, 'sampled_at' => $at];
+                }
+            }
+            if ($samples === []) {
+                return;
+            }
+            $batch = MetricBatch::build($samples, $this->instance, null, $at, null, $this->identity);
+            if (MetricBatchSchema::errors($batch) !== []) {
+                $this->count(self::FAILURES);
+
+                return;
+            }
+            if (! $this->metrics->offer($batch, $this->events)) {
+                $this->count(self::DROPPED);
+            }
+        } catch (Throwable) {
+            $this->count(self::FAILURES);
+        }
+    }
+
+    /** @return list<array<string, mixed>>|null never throws: a block that cannot be read is no block */
+    private function block(): ?array
+    {
+        try {
+            return ($this->checks)();
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /** @param  list<array<string, mixed>>  $block */
+    private function markChecksSent(array $block): void
+    {
+        try {
+            if ($this->checksSent !== null) {
+                ($this->checksSent)($block);
+            }
+        } catch (Throwable) {
+            // A run not marked goes out again: never into the host.
+        }
+    }
+
+    private function sampleMain(): void
+    {
         $pending = null;
+        $pendingBusiness = null;
         try {
             $started = ($this->clock)();
             $at = MetricBatch::rfc($started);
@@ -84,7 +156,18 @@ final class Sampler
             // The drops move out of the counter into this batch (one locked step); until the buffer has the batch, a failure puts them back.
             $taken = $this->metrics->take();
             $pending = $taken;
-            $batch = MetricBatch::build($samples, $this->instance, $taken, $at);
+            // Business counts move into the batch the same way (features plan part 1): they go back when the batch is not kept, and are the batch's once it is offered.
+            $business = $this->business?->take();
+            $pendingBusiness = $business['taken'] ?? null;
+            $checks = $this->checks === null ? null : $this->block();
+            $batch = MetricBatch::build($samples, $this->instance, $taken, $at, null, $this->identity, $business['block'] ?? null, $checks);
+            if (($business !== null || $checks !== null) && MetricBatchSchema::errors($batch) !== []) {
+                $plain = MetricBatch::build($samples, $this->instance, $taken, $at, null, $this->identity); // a block the schema refuses must never cost the samples
+                if (MetricBatchSchema::errors($plain) === []) {
+                    $batch = $plain;
+                    $this->count(self::FAILURES);
+                }
+            }
             if (MetricBatchSchema::errors($batch) !== []) {
                 $this->count(self::FAILURES);
 
@@ -92,6 +175,12 @@ final class Sampler
             }
             $queued = $this->metrics->offer($batch, $this->events);
             $pending = null;
+            if ($queued && array_key_exists('business', $batch)) {
+                $pendingBusiness = null; // the saved batch holds them now; a batch the buffer dropped, or one that went without the block, gives them back
+            }
+            if ($queued && $checks !== null && array_key_exists('checks', $batch)) {
+                $this->markChecksSent($checks);
+            }
             if (! $queued) {
                 $this->count(self::DROPPED);
             }
@@ -99,6 +188,9 @@ final class Sampler
             $this->count(self::FAILURES);
         } finally {
             $this->metrics->restore($pending);
+            if ($pendingBusiness !== null) {
+                $this->business?->restore($pendingBusiness);
+            }
         }
     }
 
